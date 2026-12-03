@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+Thumbs.db
+library/art/*
+!library/art/.gitkeep
+library/thumbs/*
+!library/thumbs/.gitkeep
+library/exports/*
+!library/exports/.gitkeep

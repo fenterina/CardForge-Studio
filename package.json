@@ -1,0 +1,57 @@
+{
+  "name": "cardforge-studio",
+  "productName": "CardForge Studio",
+  "version": "1.0.0",
+  "description": "Standalone desktop custom TCG card studio with Canva-style batch library, live CardConjurer editor, and local automation API.",
+  "main": "src/main/main.js",
+  "author": "YVOCanvas",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win portable",
+    "build:installer": "electron-builder --win nsis portable",
+    "add-card": "node cli/add-card.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.cardforgestudio.app",
+    "productName": "CardForge Studio",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "cli/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "library",
+        "to": "seed-library"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "${productName}-${version}-win-portable.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

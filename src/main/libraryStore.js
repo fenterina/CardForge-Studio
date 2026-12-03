@@ -1,0 +1,427 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { buildCardData, inferStyleFromVersion } = require('./cardBuilder');
+
+function uid(prefix) {
+  return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
+}
+
+function safeFileName(name) {
+  return String(name || 'card')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '')
+    .replace(/\s+/g, '-')
+    .slice(0, 64) || 'card';
+}
+
+class LibraryStore {
+  constructor(rootDir, seedDir = null) {
+    this.rootDir = rootDir;
+    this.seedDir = seedDir;
+    this.indexFile = path.join(rootDir, 'library.json');
+    this.cardsDir = path.join(rootDir, 'cards');
+    this.artDir = path.join(rootDir, 'art');
+    this.thumbsDir = path.join(rootDir, 'thumbs');
+    this.exportsDir = path.join(rootDir, 'exports');
+
+    this.ensureStructure();
+  }
+
+  ensureStructure() {
+    for (const d of [this.rootDir, this.cardsDir, this.artDir, this.thumbsDir, this.exportsDir]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+
+    if (!fs.existsSync(this.indexFile) && this.seedDir && fs.existsSync(path.join(this.seedDir, 'library.json'))) {
+      this.copyDirRecursive(this.seedDir, this.rootDir);
+    }
+
+    if (!fs.existsSync(this.indexFile)) {
+      const initial = {
+        version: 1,
+        batches: [
+          {
+            id: 'batch_default',
+            name: 'Default Batch',
+            description: 'General custom card orders',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        cards: [],
+      };
+      this.writeIndex(initial);
+    }
+  }
+
+  copyDirRecursive(src, dst) {
+    fs.mkdirSync(dst, { recursive: true });
+    for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+      const s = path.join(src, entry.name);
+      const d = path.join(dst, entry.name);
+      if (entry.isDirectory()) {
+        this.copyDirRecursive(s, d);
+      } else if (!fs.existsSync(d)) {
+        fs.copyFileSync(s, d);
+      }
+    }
+  }
+
+  readIndex() {
+    try {
+      const raw = fs.readFileSync(this.indexFile, 'utf8').replace(/^\uFEFF/, '');
+      return JSON.parse(raw);
+    } catch {
+      return { version: 1, batches: [], cards: [] };
+    }
+  }
+
+  writeIndex(index) {
+    const tmp = `${this.indexFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(index, null, 2), 'utf8');
+    fs.renameSync(tmp, this.indexFile);
+  }
+
+  cardFilePath(id) {
+    return path.join(this.cardsDir, `${id}.json`);
+  }
+
+  thumbFilePath(id) {
+    return path.join(this.thumbsDir, `${id}.png`);
+  }
+
+  artFilePath(filename) {
+    return path.join(this.artDir, path.basename(filename));
+  }
+
+  // ---- Batches ----
+
+  listBatches() {
+    const idx = this.readIndex();
+    const counts = {};
+    for (const c of idx.cards) {
+      counts[c.batchId] = (counts[c.batchId] || 0) + 1;
+    }
+    return idx.batches.map((b) => ({
+      ...b,
+      cardCount: counts[b.id] || 0,
+    }));
+  }
+
+  createBatch({ name, description = '' }) {
+    const idx = this.readIndex();
+    const now = new Date().toISOString();
+    const batch = {
+      id: uid('batch'),
+      name: String(name || 'New Batch').trim() || 'New Batch',
+      description: String(description || '').trim(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    idx.batches.unshift(batch);
+    this.writeIndex(idx);
+    return { ...batch, cardCount: 0 };
+  }
+
+  updateBatch(id, patch) {
+    const idx = this.readIndex();
+    const batch = idx.batches.find((b) => b.id === id);
+    if (!batch) throw new Error(`Batch not found: ${id}`);
+    if (patch.name !== undefined) batch.name = String(patch.name).trim() || batch.name;
+    if (patch.description !== undefined) batch.description = String(patch.description).trim();
+    batch.updatedAt = new Date().toISOString();
+    this.writeIndex(idx);
+    return batch;
+  }
+
+  deleteBatch(id) {
+    const idx = this.readIndex();
+    if (idx.batches.length <= 1) {
+      throw new Error('Cannot delete the only remaining batch.');
+    }
+    const targetIdx = idx.batches.findIndex((b) => b.id === id);
+    if (targetIdx === -1) throw new Error(`Batch not found: ${id}`);
+    idx.batches.splice(targetIdx, 1);
+    const fallbackId = idx.batches[0].id;
+    for (const c of idx.cards) {
+      if (c.batchId === id) c.batchId = fallbackId;
+    }
+    this.writeIndex(idx);
+    return { deleted: id, reassignedTo: fallbackId };
+  }
+
+  // ---- Art & Thumbnails ----
+
+  saveArtFromPath(sourcePath, hintName = 'art') {
+    if (!sourcePath || !fs.existsSync(sourcePath)) return null;
+    const ext = path.extname(sourcePath).toLowerCase() || '.png';
+    const filename = `${safeFileName(hintName)}-${crypto.randomBytes(3).toString('hex')}${ext}`;
+    fs.copyFileSync(sourcePath, this.artFilePath(filename));
+    return filename;
+  }
+
+  saveArtFromDataUrl(dataUrl, hintName = 'art') {
+    const match = /^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/.exec(dataUrl || '');
+    if (!match) return null;
+    const ext = match[1] === 'jpeg' ? '.jpg' : `.${match[1]}`;
+    const filename = `${safeFileName(hintName)}-${crypto.randomBytes(3).toString('hex')}${ext}`;
+    fs.writeFileSync(this.artFilePath(filename), Buffer.from(match[2], 'base64'));
+    return filename;
+  }
+
+  saveThumbnailDataUrl(cardId, dataUrl) {
+    const match = /^data:image\/png;base64,(.+)$/.exec(dataUrl || '');
+    if (!match) return null;
+    const outPath = this.thumbFilePath(cardId);
+    fs.writeFileSync(outPath, Buffer.from(match[1], 'base64'));
+    return `${cardId}.png`;
+  }
+
+  // ---- Cards ----
+
+  listCards({ batchId = null, search = '', style = '', status = '' } = {}) {
+    const idx = this.readIndex();
+    const q = String(search || '').trim().toLowerCase();
+    return idx.cards
+      .filter((c) => {
+        if (batchId && batchId !== 'all' && c.batchId !== batchId) return false;
+        if (style && style !== 'all' && c.style !== style) return false;
+        if (status && status !== 'all' && c.status !== status) return false;
+        if (q) {
+          const hay = `${c.title} ${c.type || ''} ${c.notes || ''} ${c.customer || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .map((c) => ({
+        ...c,
+        hasThumb: Boolean(c.thumbFile && fs.existsSync(path.join(this.thumbsDir, c.thumbFile))),
+      }));
+  }
+
+  getCard(id) {
+    const idx = this.readIndex();
+    const meta = idx.cards.find((c) => c.id === id);
+    if (!meta) return null;
+    let cardData = null;
+    const file = this.cardFilePath(id);
+    if (fs.existsSync(file)) {
+      cardData = JSON.parse(fs.readFileSync(file, 'utf8'));
+    }
+    return {
+      ...meta,
+      hasThumb: Boolean(meta.thumbFile && fs.existsSync(path.join(this.thumbsDir, meta.thumbFile))),
+      cardData,
+    };
+  }
+
+  createCard(input) {
+    const idx = this.readIndex();
+    const now = new Date().toISOString();
+    const id = uid('card');
+
+    let batchId = input.batchId;
+    if (!batchId || !idx.batches.some((b) => b.id === batchId)) {
+      batchId = idx.batches[0]?.id || this.createBatch({ name: 'Default Batch' }).id;
+    }
+
+    let artFile = input.artFile || null;
+    if (!artFile && input.artPath && fs.existsSync(input.artPath)) {
+      artFile = this.saveArtFromPath(input.artPath, input.title || 'art');
+    } else if (!artFile && input.artDataUrl) {
+      artFile = this.saveArtFromDataUrl(input.artDataUrl, input.title || 'art');
+    }
+
+    let cardData;
+    if (input.cardData && typeof input.cardData === 'object') {
+      cardData = JSON.parse(JSON.stringify(input.cardData));
+      if (artFile) {
+        cardData.artSource = `local-art://${artFile}`;
+      }
+    } else {
+      cardData = buildCardData({
+        ...input,
+        artSource: artFile ? `local-art://${artFile}` : (input.artUrl || '/img/blank.png'),
+      });
+    }
+
+    const title = (input.title || cardData?.text?.title?.text || 'Untitled Card').trim();
+    const style = input.style || inferStyleFromVersion(cardData.version);
+    const type = input.type || cardData?.text?.type?.text || '';
+    const colors = Array.isArray(input.colors) && input.colors.length
+      ? input.colors
+      : [input.color || 'M'];
+
+    let thumbFile = null;
+    if (input.thumbDataUrl) {
+      thumbFile = this.saveThumbnailDataUrl(id, input.thumbDataUrl);
+    }
+
+    const meta = {
+      id,
+      batchId,
+      title,
+      type,
+      mana: input.mana || cardData?.text?.mana?.text || '',
+      pt: input.pt || cardData?.text?.pt?.text || '',
+      style,
+      colors,
+      status: input.status || 'draft',
+      customer: input.customer || '',
+      notes: input.notes || '',
+      artFile,
+      thumbFile,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    fs.writeFileSync(this.cardFilePath(id), JSON.stringify(cardData, null, 2), 'utf8');
+    idx.cards.unshift(meta);
+    const batch = idx.batches.find((b) => b.id === batchId);
+    if (batch) batch.updatedAt = now;
+    this.writeIndex(idx);
+
+    return { ...meta, hasThumb: Boolean(thumbFile), cardData };
+  }
+
+  updateCard(id, patch) {
+    const idx = this.readIndex();
+    const meta = idx.cards.find((c) => c.id === id);
+    if (!meta) throw new Error(`Card not found: ${id}`);
+
+    const now = new Date().toISOString();
+
+    if (patch.artPath && fs.existsSync(patch.artPath)) {
+      meta.artFile = this.saveArtFromPath(patch.artPath, patch.title || meta.title);
+    } else if (patch.artDataUrl) {
+      meta.artFile = this.saveArtFromDataUrl(patch.artDataUrl, patch.title || meta.title);
+    }
+
+    if (patch.cardData && typeof patch.cardData === 'object') {
+      const dataCopy = JSON.parse(JSON.stringify(patch.cardData));
+      // If editor uploaded a huge data URL directly as artSource, offload it to library/art/
+      if (typeof dataCopy.artSource === 'string' && dataCopy.artSource.startsWith('data:image/')) {
+        const saved = this.saveArtFromDataUrl(dataCopy.artSource, patch.title || meta.title);
+        if (saved) {
+          meta.artFile = saved;
+          dataCopy.artSource = `local-art://${saved}`;
+        }
+      } else if (typeof dataCopy.artSource === 'string' && dataCopy.artSource.includes('/art/')) {
+        const fname = path.basename(dataCopy.artSource.split('?')[0]);
+        if (fs.existsSync(this.artFilePath(fname))) {
+          meta.artFile = fname;
+          dataCopy.artSource = `local-art://${fname}`;
+        }
+      }
+      fs.writeFileSync(this.cardFilePath(id), JSON.stringify(dataCopy, null, 2), 'utf8');
+
+      if (!patch.title && dataCopy.text?.title?.text) {
+        meta.title = dataCopy.text.title.text.trim() || meta.title;
+      }
+      if (dataCopy.text?.type?.text !== undefined) meta.type = dataCopy.text.type.text;
+      if (dataCopy.text?.mana?.text !== undefined) meta.mana = dataCopy.text.mana.text;
+      if (dataCopy.text?.pt?.text !== undefined) meta.pt = dataCopy.text.pt.text;
+      if (dataCopy.version) meta.style = inferStyleFromVersion(dataCopy.version);
+    }
+
+    if (patch.thumbDataUrl) {
+      meta.thumbFile = this.saveThumbnailDataUrl(id, patch.thumbDataUrl);
+    }
+
+    for (const field of ['title', 'batchId', 'status', 'customer', 'notes', 'style']) {
+      if (patch[field] !== undefined) meta[field] = patch[field];
+    }
+
+    meta.updatedAt = now;
+    const batch = idx.batches.find((b) => b.id === meta.batchId);
+    if (batch) batch.updatedAt = now;
+    this.writeIndex(idx);
+
+    return this.getCard(id);
+  }
+
+  duplicateCard(id, targetBatchId = null) {
+    const existing = this.getCard(id);
+    if (!existing) throw new Error(`Card not found: ${id}`);
+    const newCard = this.createCard({
+      batchId: targetBatchId || existing.batchId,
+      title: `${existing.title} (Copy)`,
+      style: existing.style,
+      colors: existing.colors,
+      status: 'draft',
+      customer: existing.customer,
+      notes: existing.notes,
+      artFile: existing.artFile,
+      cardData: existing.cardData,
+    });
+    if (existing.hasThumb) {
+      fs.copyFileSync(this.thumbFilePath(id), this.thumbFilePath(newCard.id));
+      return this.updateCard(newCard.id, { thumbFile: `${newCard.id}.png` });
+    }
+    return newCard;
+  }
+
+  deleteCard(id) {
+    const idx = this.readIndex();
+    const pos = idx.cards.findIndex((c) => c.id === id);
+    if (pos === -1) throw new Error(`Card not found: ${id}`);
+    idx.cards.splice(pos, 1);
+    this.writeIndex(idx);
+
+    for (const f of [this.cardFilePath(id), this.thumbFilePath(id)]) {
+      if (fs.existsSync(f)) {
+        try { fs.unlinkSync(f); } catch {}
+      }
+    }
+    return { deleted: id };
+  }
+
+  // ---- Import / Export .cardconjurer ----
+
+  importCardConjurerFile(filePath, batchId = null) {
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const entries = Array.isArray(raw) ? raw : [{ key: raw?.text?.title?.text || 'Imported Card', data: raw }];
+    const imported = [];
+    for (const entry of entries) {
+      const cardData = entry.data || entry;
+      let artFile = null;
+      if (typeof cardData.artSource === 'string' && cardData.artSource.startsWith('data:image/')) {
+        artFile = this.saveArtFromDataUrl(cardData.artSource, entry.key || 'imported');
+        if (artFile) cardData.artSource = `local-art://${artFile}`;
+      }
+      const created = this.createCard({
+        batchId,
+        title: entry.key || cardData?.text?.title?.text || 'Imported Card',
+        artFile,
+        cardData,
+      });
+      imported.push(created);
+    }
+    return imported;
+  }
+
+  exportCardConjurerBundle(cardIds, outPath, embedArt = true) {
+    const bundle = [];
+    for (const id of cardIds) {
+      const card = this.getCard(id);
+      if (!card || !card.cardData) continue;
+      const data = JSON.parse(JSON.stringify(card.cardData));
+      if (embedArt && typeof data.artSource === 'string' && data.artSource.startsWith('local-art://')) {
+        const fname = data.artSource.replace('local-art://', '');
+        const abs = this.artFilePath(fname);
+        if (fs.existsSync(abs)) {
+          const ext = path.extname(abs).toLowerCase().replace('.', '');
+          const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
+          data.artSource = `data:${mime};base64,${fs.readFileSync(abs).toString('base64')}`;
+        } else {
+          data.artSource = '/img/blank.png';
+        }
+      }
+      bundle.push({ key: card.title, data });
+    }
+    fs.writeFileSync(outPath, JSON.stringify(bundle, null, 2), 'utf8');
+    return { count: bundle.length, outPath };
+  }
+}
+
+module.exports = { LibraryStore, safeFileName };
