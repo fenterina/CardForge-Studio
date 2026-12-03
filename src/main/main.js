@@ -6,20 +6,60 @@ const { LibraryStore, safeFileName } = require('./libraryStore');
 const { startLocalApi, DEFAULT_PORT } = require('./localApi');
 
 const TOPBAR_HEIGHT = 38;
-const BROWSER_BAR_HEIGHT = 40;
+const BROWSER_TABS_HEIGHT = 34;
+const BROWSER_BAR_HEIGHT = 38;
 const CARDCONJURER_URL = 'https://cardconjurer.app/';
+const DEFAULT_NEW_TAB_URL = 'https://www.google.com/';
+const MIN_EDITOR_ZOOM = 0.35;
+const MAX_EDITOR_ZOOM = 2.0;
+const EDITOR_ZOOM_STEP = 0.05;
 
 let mainWindow = null;
 let editorView = null;
-let browserView = null;
 let store = null;
 let apiPort = DEFAULT_PORT;
 let apiServer = null;
 let editorVisible = false;
 let browserVisible = false;
-let browserLoaded = false;
 let editorReady = false;
 let activeCardId = null;
+let editorZoomFactor = 1.0;
+
+// Persistent Edge-style multi-tab browser state
+let browserTabs = []; // [{ id, title, url, favicon }]
+let activeBrowserTabId = null;
+const browserTabViews = new Map(); // tabId -> WebContentsView
+
+function makeTabId() {
+  return `btab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function clampEditorZoom(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 1.0;
+  const clamped = Math.min(MAX_EDITOR_ZOOM, Math.max(MIN_EDITOR_ZOOM, num));
+  return Math.round(clamped * 20) / 20;
+}
+
+function applyEditorZoom(nextFactor, persist = true) {
+  editorZoomFactor = clampEditorZoom(nextFactor);
+  if (editorView && !editorView.webContents.isDestroyed()) {
+    try {
+      editorView.webContents.setZoomFactor(editorZoomFactor);
+    } catch {}
+  }
+  const payload = {
+    zoomFactor: editorZoomFactor,
+    percent: Math.round(editorZoomFactor * 100),
+  };
+  if (persist && store) {
+    try {
+      store.saveSettings({ editorZoom: editorZoomFactor });
+    } catch {}
+  }
+  mainWindow?.webContents.send('editor:zoomChanged', payload);
+  return payload;
+}
 
 function resolveLibraryDir() {
   if (process.env.CARDFORGE_LIBRARY_DIR) {
@@ -53,6 +93,60 @@ function writePointerFile(libraryDir, port) {
   }
 }
 
+function getActiveBrowserTab() {
+  if (!browserTabs.length) return null;
+  return browserTabs.find((t) => t.id === activeBrowserTabId) || browserTabs[0];
+}
+
+function getActiveBrowserView() {
+  const tab = getActiveBrowserTab();
+  return tab ? browserTabViews.get(tab.id) || null : null;
+}
+
+function persistBrowserTabs() {
+  if (!store) return;
+  try {
+    const cleanTabs = browserTabs.map((t) => ({
+      id: t.id,
+      title: t.title || 'New Tab',
+      url: t.url || DEFAULT_NEW_TAB_URL,
+      favicon: t.favicon || '',
+    }));
+    const activeTab = getActiveBrowserTab();
+    store.saveSettings({
+      browserTabs: cleanTabs,
+      activeBrowserTabId: activeTab ? activeTab.id : null,
+      lastBrowserUrl: activeTab ? activeTab.url : DEFAULT_NEW_TAB_URL,
+    });
+  } catch {}
+}
+
+function buildBrowserStatePayload() {
+  const activeTab = getActiveBrowserTab();
+  const activeView = activeTab ? browserTabViews.get(activeTab.id) : null;
+  const wc = activeView && !activeView.webContents.isDestroyed() ? activeView.webContents : null;
+  const liveUrl = wc ? wc.getURL() : '';
+  return {
+    tabs: browserTabs.map((t) => ({
+      id: t.id,
+      title: t.title || 'New Tab',
+      url: t.url || DEFAULT_NEW_TAB_URL,
+      favicon: t.favicon || '',
+    })),
+    activeTabId: activeTab ? activeTab.id : null,
+    url: (liveUrl && /^https?:\/\//i.test(liveUrl)) ? liveUrl : (activeTab?.url || DEFAULT_NEW_TAB_URL),
+    title: (wc && wc.getTitle()) || activeTab?.title || 'New Tab',
+    canGoBack: wc ? (wc.navigationHistory ? wc.navigationHistory.canGoBack() : wc.canGoBack()) : false,
+    canGoForward: wc ? (wc.navigationHistory ? wc.navigationHistory.canGoForward() : wc.canGoForward()) : false,
+    loading: wc ? wc.isLoading() : false,
+  };
+}
+
+function broadcastBrowserState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('browser:state', buildBrowserStatePayload());
+}
+
 function layoutViews() {
   if (!mainWindow) return;
   const [width, height] = mainWindow.getContentSize();
@@ -64,22 +158,189 @@ function layoutViews() {
       height: Math.max(0, height - TOPBAR_HEIGHT),
     });
   }
-  if (browserView) {
-    const topOffset = TOPBAR_HEIGHT + BROWSER_BAR_HEIGHT;
-    browserView.setBounds({
-      x: 0,
-      y: topOffset,
-      width: Math.max(0, width),
-      height: Math.max(0, height - topOffset),
-    });
+  const browserTopOffset = TOPBAR_HEIGHT + BROWSER_TABS_HEIGHT + BROWSER_BAR_HEIGHT;
+  const browserBounds = {
+    x: 0,
+    y: browserTopOffset,
+    width: Math.max(0, width),
+    height: Math.max(0, height - browserTopOffset),
+  };
+  for (const view of browserTabViews.values()) {
+    try {
+      view.setBounds(browserBounds);
+    } catch {}
   }
+}
+
+function syncBrowserTabVisibility() {
+  for (const [id, view] of browserTabViews.entries()) {
+    try {
+      view.setVisible(Boolean(browserVisible && id === activeBrowserTabId));
+    } catch {}
+  }
+  if (browserVisible) layoutViews();
+}
+
+function ensureBrowserTabView(tab) {
+  if (!mainWindow || !tab) return null;
+  let view = browserTabViews.get(tab.id);
+  if (view && !view.webContents.isDestroyed()) return view;
+
+  view = new WebContentsView({
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      partition: 'persist:cardforge-browser',
+    },
+  });
+  browserTabViews.set(tab.id, view);
+  mainWindow.contentView.addChildView(view);
+  layoutViews();
+  view.setVisible(Boolean(browserVisible && tab.id === activeBrowserTabId));
+
+  const syncTabMeta = () => {
+    if (view.webContents.isDestroyed()) return;
+    const target = browserTabs.find((t) => t.id === tab.id);
+    if (!target) return;
+    const url = view.webContents.getURL();
+    const title = view.webContents.getTitle();
+    if (url && /^https?:\/\//i.test(url)) {
+      target.url = url;
+    }
+    if (title && title.trim()) {
+      target.title = title.trim();
+    } else if (target.url) {
+      target.title = target.url.replace(/^https?:\/\//i, '').split('/')[0] || 'New Tab';
+    }
+    persistBrowserTabs();
+    broadcastBrowserState();
+  };
+
+  view.webContents.on('did-navigate', syncTabMeta);
+  view.webContents.on('did-navigate-in-page', syncTabMeta);
+  view.webContents.on('page-title-updated', (_e, title) => {
+    const target = browserTabs.find((t) => t.id === tab.id);
+    if (target && title && title.trim()) {
+      target.title = title.trim();
+      persistBrowserTabs();
+      broadcastBrowserState();
+    }
+  });
+  view.webContents.on('page-favicon-updated', (_e, favicons) => {
+    const target = browserTabs.find((t) => t.id === tab.id);
+    if (target && Array.isArray(favicons) && favicons[0]) {
+      target.favicon = favicons[0];
+      persistBrowserTabs();
+      broadcastBrowserState();
+    }
+  });
+  view.webContents.on('did-start-loading', broadcastBrowserState);
+  view.webContents.on('did-stop-loading', syncTabMeta);
+  view.webContents.setWindowOpenHandler(({ url }) => {
+    if (url && /^https?:\/\//i.test(url)) {
+      createBrowserTab(url, true);
+    }
+    return { action: 'deny' };
+  });
+  view.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || (!input.control && !input.meta)) return;
+    const key = String(input.key || '').toLowerCase();
+    if (key === 't') {
+      event.preventDefault();
+      createBrowserTab(DEFAULT_NEW_TAB_URL, true);
+    } else if (key === 'w') {
+      event.preventDefault();
+      closeBrowserTab(tab.id);
+    } else if (key === 'tab' && browserTabs.length > 1) {
+      event.preventDefault();
+      const curIdx = browserTabs.findIndex((t) => t.id === activeBrowserTabId);
+      const step = input.shift ? -1 : 1;
+      const nextIdx = (curIdx + step + browserTabs.length) % browserTabs.length;
+      selectBrowserTab(browserTabs[nextIdx].id);
+    }
+  });
+
+  view.webContents.loadURL(tab.url || DEFAULT_NEW_TAB_URL);
+  return view;
+}
+
+function createBrowserTab(rawUrl = DEFAULT_NEW_TAB_URL, activate = true) {
+  const url = normalizeUrl(rawUrl);
+  const hostTitle = url.includes('google.com')
+    ? 'Google'
+    : url.replace(/^https?:\/\//i, '').split('/')[0] || 'New Tab';
+  const tab = {
+    id: makeTabId(),
+    title: hostTitle,
+    url,
+    favicon: '',
+  };
+  browserTabs.push(tab);
+  if (activate || !activeBrowserTabId) {
+    activeBrowserTabId = tab.id;
+  }
+  if (browserVisible && activeBrowserTabId === tab.id) {
+    ensureBrowserTabView(tab);
+  }
+  syncBrowserTabVisibility();
+  persistBrowserTabs();
+  broadcastBrowserState();
+  return buildBrowserStatePayload();
+}
+
+function selectBrowserTab(tabId) {
+  const tab = browserTabs.find((t) => t.id === tabId);
+  if (!tab) return buildBrowserStatePayload();
+  activeBrowserTabId = tab.id;
+  if (browserVisible) {
+    ensureBrowserTabView(tab);
+  }
+  syncBrowserTabVisibility();
+  persistBrowserTabs();
+  broadcastBrowserState();
+  return buildBrowserStatePayload();
+}
+
+function closeBrowserTab(tabId) {
+  const idx = browserTabs.findIndex((t) => t.id === tabId);
+  if (idx === -1) return buildBrowserStatePayload();
+
+  const view = browserTabViews.get(tabId);
+  if (view) {
+    browserTabViews.delete(tabId);
+    try {
+      mainWindow?.contentView.removeChildView(view);
+    } catch {}
+    try {
+      if (!view.webContents.isDestroyed()) view.webContents.close();
+    } catch {}
+  }
+
+  browserTabs.splice(idx, 1);
+
+  if (browserTabs.length === 0) {
+    return createBrowserTab(DEFAULT_NEW_TAB_URL, true);
+  }
+
+  if (activeBrowserTabId === tabId) {
+    const nextTab = browserTabs[Math.min(idx, browserTabs.length - 1)];
+    activeBrowserTabId = nextTab.id;
+    if (browserVisible) {
+      ensureBrowserTabView(nextTab);
+    }
+  }
+
+  syncBrowserTabVisibility();
+  persistBrowserTabs();
+  broadcastBrowserState();
+  return buildBrowserStatePayload();
 }
 
 function setEditorVisible(visible) {
   editorVisible = Boolean(visible);
   if (editorVisible) {
     browserVisible = false;
-    browserView?.setVisible(false);
+    syncBrowserTabVisibility();
   }
   if (!editorView) return;
   editorView.setVisible(editorVisible);
@@ -91,20 +352,23 @@ function setBrowserVisible(visible) {
   if (browserVisible) {
     editorVisible = false;
     editorView?.setVisible(false);
-    if (!browserLoaded && browserView) {
-      browserLoaded = true;
-      const startUrl = store.getSettings().lastBrowserUrl || 'https://www.google.com/';
-      browserView.webContents.loadURL(startUrl);
+    if (!browserTabs.length) {
+      createBrowserTab(DEFAULT_NEW_TAB_URL, true);
+    } else {
+      const activeTab = getActiveBrowserTab();
+      if (activeTab) {
+        activeBrowserTabId = activeTab.id;
+        ensureBrowserTabView(activeTab);
+      }
     }
   }
-  if (!browserView) return;
-  browserView.setVisible(browserVisible);
-  if (browserVisible) layoutViews();
+  syncBrowserTabVisibility();
+  if (browserVisible) broadcastBrowserState();
 }
 
 function normalizeUrl(raw) {
   const s = String(raw || '').trim();
-  if (!s) return 'https://www.google.com/';
+  if (!s) return DEFAULT_NEW_TAB_URL;
   if (/^https?:\/\//i.test(s)) return s;
   if (s.includes('.') && !s.includes(' ')) return `https://${s}`;
   return `https://www.google.com/search?q=${encodeURIComponent(s)}`;
@@ -258,9 +522,14 @@ async function openCardInEditor(cardId) {
 function createWindow() {
   const iconPngPath = path.join(__dirname, '..', '..', 'assets', 'icon.png');
   const iconIcoPath = path.join(__dirname, '..', '..', 'assets', 'icon.ico');
-  const appIcon = fs.existsSync(iconPngPath)
-    ? nativeImage.createFromPath(iconPngPath)
-    : (fs.existsSync(iconIcoPath) ? nativeImage.createFromPath(iconIcoPath) : undefined);
+  let appIcon;
+  try {
+    if (fs.existsSync(iconPngPath)) {
+      appIcon = nativeImage.createFromBuffer(fs.readFileSync(iconPngPath));
+    } else if (fs.existsSync(iconIcoPath)) {
+      appIcon = nativeImage.createFromPath(iconIcoPath);
+    }
+  } catch {}
 
   mainWindow = new BrowserWindow({
     width: 1460,
@@ -270,11 +539,6 @@ function createWindow() {
     title: 'CardForge Studio',
     backgroundColor: '#12141b',
     titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: '#12141b',
-      symbolColor: '#9aa4b8',
-      height: TOPBAR_HEIGHT,
-    },
     icon: appIcon,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -290,6 +554,7 @@ function createWindow() {
 
   editorView = new WebContentsView({
     webPreferences: {
+      preload: path.join(__dirname, 'editorPreload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       partition: 'persist:cardforge-editor',
@@ -298,50 +563,12 @@ function createWindow() {
 
   mainWindow.contentView.addChildView(editorView);
   editorView.setVisible(false);
-
-  // Embedded general Browser tab (Canva, Scryfall, shared Sheets, web search, references)
-  browserView = new WebContentsView({
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      partition: 'persist:cardforge-browser',
-    },
-  });
-  mainWindow.contentView.addChildView(browserView);
-  browserView.setVisible(false);
   layoutViews();
-
-  const sendBrowserState = () => {
-    if (!browserView || !mainWindow) return;
-    const wc = browserView.webContents;
-    const url = wc.getURL();
-    if (url && /^https?:\/\//i.test(url) && !url.includes('accounts.google.com')) {
-      store.saveSettings({ lastBrowserUrl: url });
-    }
-    mainWindow.webContents.send('browser:state', {
-      url,
-      title: wc.getTitle(),
-      canGoBack: wc.navigationHistory ? wc.navigationHistory.canGoBack() : wc.canGoBack(),
-      canGoForward: wc.navigationHistory ? wc.navigationHistory.canGoForward() : wc.canGoForward(),
-      loading: wc.isLoading(),
-    });
-  };
-
-  browserView.webContents.on('did-navigate', sendBrowserState);
-  browserView.webContents.on('did-navigate-in-page', sendBrowserState);
-  browserView.webContents.on('page-title-updated', sendBrowserState);
-  browserView.webContents.on('did-start-loading', sendBrowserState);
-  browserView.webContents.on('did-stop-loading', sendBrowserState);
-  browserView.webContents.setWindowOpenHandler(({ url }) => {
-    if (url && /^https?:\/\//i.test(url)) {
-      browserView.webContents.loadURL(url);
-    }
-    return { action: 'deny' };
-  });
 
   editorView.webContents.loadURL(CARDCONJURER_URL);
   editorView.webContents.on('did-finish-load', () => {
     editorReady = true;
+    applyEditorZoom(editorZoomFactor, false);
     editorView.webContents.insertCSS(`
       html, body { scrollbar-color: #3a3f4b #161920; }
       #previewCanvas { cursor: default; touch-action: none; }
@@ -404,9 +631,9 @@ function createWindow() {
             canvas.classList.remove('cf-dragging');
           }
 
-          // Scroll wheel zooms artwork smoothly ONLY while hovering over the art box
+          // Scroll wheel zooms artwork smoothly ONLY while hovering over the art box (Ctrl+Wheel zooms the editor page)
           canvas.addEventListener('wheel', (e) => {
-            if (!isOverArt(e)) return;
+            if (e.ctrlKey || e.metaKey || !isOverArt(e)) return;
             stopDragging();
 
             const xEl = document.querySelector('#art-x');
@@ -579,16 +806,22 @@ function createWindow() {
   });
 
   mainWindow.on('resize', layoutViews);
-  mainWindow.on('maximize', () => setTimeout(layoutViews, 60));
-  mainWindow.on('unmaximize', () => setTimeout(layoutViews, 60));
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send('window:maximizedChanged', true);
+    setTimeout(layoutViews, 60);
+  });
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send('window:maximizedChanged', false);
+    setTimeout(layoutViews, 60);
+  });
 
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 
   mainWindow.on('closed', () => {
+    persistBrowserTabs();
+    browserTabViews.clear();
     mainWindow = null;
     editorView = null;
-    browserView = null;
-    browserLoaded = false;
   });
 }
 
@@ -604,6 +837,26 @@ function registerIpc() {
 
   ipcMain.handle('app:openExternal', (_e, url) => shell.openExternal(url));
   ipcMain.handle('app:openLibraryFolder', () => shell.openPath(store.rootDir));
+
+  // Custom Window Controls
+  ipcMain.handle('window:minimize', () => {
+    mainWindow?.minimize();
+    return true;
+  });
+  ipcMain.handle('window:toggleMaximize', () => {
+    if (!mainWindow) return false;
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+    } else {
+      mainWindow.maximize();
+    }
+    return mainWindow.isMaximized();
+  });
+  ipcMain.handle('window:close', () => {
+    mainWindow?.close();
+    return true;
+  });
+  ipcMain.handle('window:isMaximized', () => Boolean(mainWindow?.isMaximized()));
 
   // Batches
   ipcMain.handle('batches:list', () => store.listBatches());
@@ -767,44 +1020,80 @@ function registerIpc() {
     return true;
   });
 
-  // Embedded Sheets / Web Browser Tab
+  // Card Editor Page Zoom (Ctrl + Scroll Wheel, +/- buttons, Reset)
+  ipcMain.handle('editor:getZoom', () => ({
+    zoomFactor: editorZoomFactor,
+    percent: Math.round(editorZoomFactor * 100),
+  }));
+  ipcMain.handle('editor:setZoom', (_e, factor) => applyEditorZoom(factor, true));
+  ipcMain.handle('editor:zoomStep', (_e, direction) => {
+    const dir = Number(direction) >= 0 ? 1 : -1;
+    return applyEditorZoom(editorZoomFactor + dir * EDITOR_ZOOM_STEP, true);
+  });
+  ipcMain.on('editor:zoomStep', (_e, direction) => {
+    const dir = Number(direction) >= 0 ? 1 : -1;
+    applyEditorZoom(editorZoomFactor + dir * EDITOR_ZOOM_STEP, true);
+  });
+  ipcMain.on('editor:zoomReset', () => {
+    applyEditorZoom(1.0, true);
+  });
+  ipcMain.on('editor:requestSave', () => {
+    mainWindow?.webContents.send('editor:saveShortcut');
+  });
+
+  // Embedded Multi-Tab Persistent Browser
   ipcMain.handle('browser:setVisible', (_e, visible) => {
     setBrowserVisible(visible);
     return true;
   });
+  ipcMain.handle('browser:getState', () => buildBrowserStatePayload());
+  ipcMain.handle('browser:newTab', (_e, rawUrl) => createBrowserTab(rawUrl || DEFAULT_NEW_TAB_URL, true));
+  ipcMain.handle('browser:selectTab', (_e, tabId) => selectBrowserTab(tabId));
+  ipcMain.handle('browser:closeTab', (_e, tabId) => closeBrowserTab(tabId));
   ipcMain.handle('browser:navigate', (_e, rawUrl) => {
-    if (!browserView) return false;
     const url = normalizeUrl(rawUrl);
-    browserLoaded = true;
-    browserView.webContents.loadURL(url);
+    let tab = getActiveBrowserTab();
+    if (!tab) {
+      createBrowserTab(url, true);
+      return url;
+    }
+    tab.url = url;
+    const view = ensureBrowserTabView(tab);
+    if (view && !view.webContents.isDestroyed()) {
+      view.webContents.loadURL(url);
+    }
+    persistBrowserTabs();
+    broadcastBrowserState();
     return url;
   });
   ipcMain.handle('browser:back', () => {
-    if (!browserView) return false;
-    const wc = browserView.webContents;
+    const view = getActiveBrowserView();
+    if (!view || view.webContents.isDestroyed()) return false;
+    const wc = view.webContents;
     if (wc.navigationHistory ? wc.navigationHistory.canGoBack() : wc.canGoBack()) {
       wc.navigationHistory ? wc.navigationHistory.goBack() : wc.goBack();
     }
     return true;
   });
   ipcMain.handle('browser:forward', () => {
-    if (!browserView) return false;
-    const wc = browserView.webContents;
+    const view = getActiveBrowserView();
+    if (!view || view.webContents.isDestroyed()) return false;
+    const wc = view.webContents;
     if (wc.navigationHistory ? wc.navigationHistory.canGoForward() : wc.canGoForward()) {
       wc.navigationHistory ? wc.navigationHistory.goForward() : wc.goForward();
     }
     return true;
   });
   ipcMain.handle('browser:reload', () => {
-    browserView?.webContents.reload();
+    const view = getActiveBrowserView();
+    if (view && !view.webContents.isDestroyed()) {
+      view.webContents.reload();
+    }
     return true;
   });
-  ipcMain.handle('browser:getSettings', () => store.getSettings());
-  ipcMain.handle('browser:addBookmark', (_e, payload) => store.addBookmark(payload));
-  ipcMain.handle('browser:removeBookmark', (_e, id) => store.removeBookmark(id));
 }
 
-app.setAppUserModelId('com.cardforgestudio.app');
+app.setAppUserModelId('com.cardforgestudio.studio');
 
 app.whenReady().then(async () => {
   const libraryDir = resolveLibraryDir();
@@ -813,6 +1102,10 @@ app.whenReady().then(async () => {
     : null;
 
   store = new LibraryStore(libraryDir, seedDir);
+  const initialSettings = store.getSettings();
+  editorZoomFactor = clampEditorZoom(initialSettings.editorZoom ?? 1.0);
+  browserTabs = Array.isArray(initialSettings.browserTabs) ? initialSettings.browserTabs : [];
+  activeBrowserTabId = initialSettings.activeBrowserTabId || browserTabs[0]?.id || null;
 
   const started = await startLocalApi({
     store,

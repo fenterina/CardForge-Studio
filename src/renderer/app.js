@@ -9,13 +9,16 @@ const state = {
   sortBy: 'updated-desc',
   batches: [],
   cards: [],
-  bookmarks: [],
+  browserTabs: [],
+  activeBrowserTabId: null,
   currentBrowserUrl: 'https://www.google.com/',
   currentBrowserTitle: 'Google',
   activeCardId: null,
   activeCardTitle: '',
   appInfo: null,
   modalOpenCount: 0,
+  openBatchMenuId: null,
+  editorZoomPercent: 100,
 };
 
 // Elements
@@ -23,23 +26,30 @@ const els = {
   tabLibrary: document.getElementById('tab-library'),
   tabEditor: document.getElementById('tab-editor'),
   tabBrowser: document.getElementById('tab-browser'),
+  browserTabCount: document.getElementById('browser-tab-count'),
+  btnTopbarNewTab: document.getElementById('btn-topbar-new-tab'),
   activeCardPill: document.getElementById('active-card-pill'),
   libraryActions: document.getElementById('library-actions'),
   editorActions: document.getElementById('editor-actions'),
-  editorStatusText: document.getElementById('editor-status-text'),
+  batchMenu: document.getElementById('batch-menu'),
+  btnWinMin: document.getElementById('btn-win-min'),
+  btnWinMax: document.getElementById('btn-win-max'),
+  btnWinClose: document.getElementById('btn-win-close'),
+  iconWinMax: document.getElementById('icon-win-max'),
+  iconWinRestore: document.getElementById('icon-win-restore'),
 
   viewLibrary: document.getElementById('view-library'),
   viewEditorBackdrop: document.getElementById('view-editor-backdrop'),
   viewBrowser: document.getElementById('view-browser'),
 
+  browserTabsStrip: document.getElementById('browser-tabs-strip'),
+  btnBrowserNewTab: document.getElementById('btn-browser-new-tab'),
   btnBrowserBack: document.getElementById('btn-browser-back'),
   btnBrowserForward: document.getElementById('btn-browser-forward'),
   btnBrowserReload: document.getElementById('btn-browser-reload'),
-  btnBrowserPin: document.getElementById('btn-browser-pin'),
   btnBrowserExternal: document.getElementById('btn-browser-external'),
   formBrowserUrl: document.getElementById('form-browser-url'),
   browserUrlInput: document.getElementById('browser-url-input'),
-  browserBookmarks: document.getElementById('browser-bookmarks'),
 
   batchAllBtn: document.getElementById('batch-all-btn'),
   countAll: document.getElementById('count-all'),
@@ -115,6 +125,7 @@ async function syncNativeViews() {
 }
 
 async function switchView(view) {
+  closeBatchMenu();
   state.view = view;
   const isLib = view === 'library';
   const isEditor = view === 'editor';
@@ -180,32 +191,24 @@ async function refreshData() {
 
 function renderBatches() {
   els.batchAllBtn.classList.toggle('is-active', state.selectedBatchId === 'all');
-  const canDelete = state.batches.length > 1;
 
   els.batchList.innerHTML = state.batches
     .map((b) => {
       const active = state.selectedBatchId === b.id ? 'is-active' : '';
-      const delBtn = canDelete
-        ? `<button class="batch-edit-btn is-danger" data-delete-batch="${escapeHtml(b.id)}" title="Delete batch">
-            <svg width="13" height="13" viewBox="0 0 20 20" fill="none">
-              <path d="M4.5 6h11M8 6V4.2h4V6m-6.5 0l.7 10h7.6l.7-10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </button>`
-        : '';
+      const menuOpen = state.openBatchMenuId === b.id ? 'is-menu-open' : '';
       return `
-        <div class="batch-row">
+        <div class="batch-row ${active} ${menuOpen}" data-batch-row="${escapeHtml(b.id)}">
           <button class="batch-item ${active}" data-batch-id="${escapeHtml(b.id)}">
             <span class="batch-label">${escapeHtml(b.name)}</span>
             <span class="batch-count">${b.cardCount}</span>
           </button>
-          <div class="batch-row-actions">
-            <button class="batch-edit-btn" data-edit-batch="${escapeHtml(b.id)}" title="Rename batch">
-              <svg width="13" height="13" viewBox="0 0 20 20" fill="none">
-                <path d="M13.8 3.2l3 3L7.2 15.8 3.5 16.5l.7-3.7 9.6-9.6z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
-              </svg>
-            </button>
-            ${delBtn}
-          </div>
+          <button class="batch-menu-btn" type="button" data-batch-menu="${escapeHtml(b.id)}" title="Batch options" aria-label="Batch options" aria-haspopup="menu" aria-expanded="${state.openBatchMenuId === b.id ? 'true' : 'false'}">
+            <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <circle cx="10" cy="4.5" r="1.4" />
+              <circle cx="10" cy="10" r="1.4" />
+              <circle cx="10" cy="15.5" r="1.4" />
+            </svg>
+          </button>
         </div>
       `;
     })
@@ -219,6 +222,61 @@ function renderBatches() {
     els.currentBatchTitle.textContent = b ? b.name : 'Batch';
     els.currentBatchDesc.textContent = b?.description || `${b?.cardCount || 0} card(s) in this batch`;
   }
+}
+
+function closeBatchMenu() {
+  if (!state.openBatchMenuId && els.batchMenu.hidden) return;
+  state.openBatchMenuId = null;
+  els.batchMenu.hidden = true;
+  for (const row of els.batchList.querySelectorAll('.batch-row.is-menu-open')) {
+    row.classList.remove('is-menu-open');
+    const btn = row.querySelector('.batch-menu-btn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function openBatchMenu(batchId, anchorRect) {
+  if (state.openBatchMenuId === batchId && !els.batchMenu.hidden) {
+    closeBatchMenu();
+    return;
+  }
+
+  closeBatchMenu();
+  state.openBatchMenuId = batchId;
+
+  const canDelete = state.batches.length > 1;
+  const delItem = els.batchMenu.querySelector('[data-batch-menu-action="delete"]');
+  if (delItem) {
+    delItem.disabled = !canDelete;
+    delItem.title = canDelete ? '' : 'Cannot delete the only remaining batch';
+  }
+
+  const row = els.batchList.querySelector(`[data-batch-row="${CSS.escape(batchId)}"]`);
+  if (row) {
+    row.classList.add('is-menu-open');
+    const btn = row.querySelector('.batch-menu-btn');
+    if (btn) btn.setAttribute('aria-expanded', 'true');
+  }
+
+  els.batchMenu.hidden = false;
+  const menuW = els.batchMenu.offsetWidth || 184;
+  const menuH = els.batchMenu.offsetHeight || 124;
+
+  let left = anchorRect.right - 8;
+  let top = anchorRect.bottom + 4;
+  if (left + menuW > window.innerWidth - 10) {
+    left = Math.max(10, anchorRect.left - menuW + anchorRect.width);
+  }
+  if (top + menuH > window.innerHeight - 10) {
+    top = Math.max(10, anchorRect.top - menuH - 4);
+  }
+
+  els.batchMenu.style.left = `${Math.round(left)}px`;
+  els.batchMenu.style.top = `${Math.round(top)}px`;
+}
+
+function renderEditorZoom(percent) {
+  state.editorZoomPercent = Math.round(Number(percent) || 100);
 }
 
 function renderCards() {
@@ -322,78 +380,15 @@ els.tabLibrary.addEventListener('click', () => switchView('library'));
 els.tabEditor.addEventListener('click', () => switchView('editor'));
 els.tabBrowser.addEventListener('click', () => switchView('browser'));
 
-// Browser tab controls & pinned links
-function renderBookmarks() {
-  els.browserBookmarks.innerHTML = state.bookmarks
-    .map(
-      (b) => `
-      <span class="bookmark-chip" data-bm-url="${escapeHtml(b.url)}" title="${escapeHtml(b.url)}">
-        <span>${escapeHtml(b.title)}</span>
-        <button class="bookmark-remove" data-bm-remove="${escapeHtml(b.id)}" title="Remove pinned link">×</button>
-      </span>
-    `
-    )
-    .join('');
-}
-
-async function refreshBrowserSettings() {
-  const s = await api.browserGetSettings();
-  state.bookmarks = s.bookmarks || [];
-  if (s.lastBrowserUrl && !els.browserUrlInput.value) {
-    state.currentBrowserUrl = s.lastBrowserUrl;
-    els.browserUrlInput.value = s.lastBrowserUrl;
+// Edge-style persistent multi-tab browser
+function applyBrowserState(bs) {
+  if (!bs) return;
+  if (Array.isArray(bs.tabs)) {
+    state.browserTabs = bs.tabs;
   }
-  renderBookmarks();
-}
-
-els.formBrowserUrl.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const url = await api.browserNavigate(els.browserUrlInput.value);
-  if (url) {
-    state.currentBrowserUrl = url;
-    els.browserUrlInput.value = url;
+  if (bs.activeTabId !== undefined) {
+    state.activeBrowserTabId = bs.activeTabId;
   }
-});
-
-els.btnBrowserBack.addEventListener('click', () => api.browserBack());
-els.btnBrowserForward.addEventListener('click', () => api.browserForward());
-els.btnBrowserReload.addEventListener('click', () => api.browserReload());
-els.btnBrowserExternal.addEventListener('click', () => {
-  const target = els.browserUrlInput.value || state.currentBrowserUrl;
-  if (target) api.openExternal(target);
-});
-
-els.btnBrowserPin.addEventListener('click', async () => {
-  const url = (els.browserUrlInput.value || state.currentBrowserUrl || '').trim();
-  if (!url) return showToast('Enter or open a link first');
-  const title = (state.currentBrowserTitle || '')
-    .replace(/\s*-\s*Google Sheets$/i, '')
-    .trim()
-    .slice(0, 26) || url.replace(/^https?:\/\//i, '').slice(0, 26);
-  const s = await api.browserAddBookmark({ title, url });
-  state.bookmarks = s.bookmarks || [];
-  renderBookmarks();
-  showToast(`Pinned "${title}"`);
-});
-
-els.browserBookmarks.addEventListener('click', async (e) => {
-  const removeBtn = e.target.closest('[data-bm-remove]');
-  if (removeBtn) {
-    e.stopPropagation();
-    const s = await api.browserRemoveBookmark(removeBtn.dataset.bmRemove);
-    state.bookmarks = s.bookmarks || [];
-    renderBookmarks();
-    return;
-  }
-  const chip = e.target.closest('[data-bm-url]');
-  if (chip) {
-    const url = chip.dataset.bmUrl;
-    els.browserUrlInput.value = url;
-    await api.browserNavigate(url);
-  }
-});
-
-api.onBrowserState((bs) => {
   if (bs.url) {
     state.currentBrowserUrl = bs.url;
     if (document.activeElement !== els.browserUrlInput) {
@@ -406,19 +401,172 @@ api.onBrowserState((bs) => {
   if (bs.title) state.currentBrowserTitle = bs.title;
   els.btnBrowserBack.disabled = !bs.canGoBack;
   els.btnBrowserForward.disabled = !bs.canGoForward;
+  renderBrowserTabs();
+}
+
+function renderBrowserTabs() {
+  const count = state.browserTabs.length;
+  if (els.browserTabCount) {
+    els.browserTabCount.textContent = String(count);
+    els.browserTabCount.hidden = count === 0;
+  }
+
+  els.browserTabsStrip.innerHTML = state.browserTabs
+    .map((t) => {
+      const active = t.id === state.activeBrowserTabId ? 'is-active' : '';
+      const iconHtml = t.favicon
+        ? `<img class="browser-tab-favicon" src="${escapeHtml(t.favicon)}" alt="" onerror="this.style.display='none'" />`
+        : `<svg class="browser-tab-globe" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="6.8" stroke="currentColor" stroke-width="1.5" />
+            <path d="M3.4 10h13.2M10 3.2c2.1 2.1 2.1 11.5 0 13.6M10 3.2c-2.1 2.1-2.1 11.5 0 13.6" stroke="currentColor" stroke-width="1.4" />
+          </svg>`;
+      return `
+        <div class="browser-tab-pill ${active}" role="tab" aria-selected="${active ? 'true' : 'false'}" data-btab-id="${escapeHtml(t.id)}" title="${escapeHtml(`${t.title || 'New Tab'}\n${t.url || ''}`)}">
+          ${iconHtml}
+          <span class="browser-tab-title">${escapeHtml(t.title || 'New Tab')}</span>
+          <button type="button" class="browser-tab-close" data-btab-close="${escapeHtml(t.id)}" title="Close tab" aria-label="Close tab">×</button>
+        </div>
+      `;
+    })
+    .join('');
+
+  const activeEl = els.browserTabsStrip.querySelector('.browser-tab-pill.is-active');
+  if (activeEl) {
+    activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
+async function openNewBrowserTabAndFocus() {
+  if (state.view !== 'browser') {
+    await switchView('browser');
+  }
+  const bs = await api.browserNewTab();
+  applyBrowserState(bs);
+  els.browserUrlInput.focus();
+  els.browserUrlInput.select();
+}
+
+async function refreshBrowserState() {
+  const bs = await api.browserGetState();
+  applyBrowserState(bs);
+}
+
+els.btnTopbarNewTab.addEventListener('click', openNewBrowserTabAndFocus);
+els.btnBrowserNewTab.addEventListener('click', openNewBrowserTabAndFocus);
+
+els.browserTabsStrip.addEventListener('click', async (e) => {
+  const closeBtn = e.target.closest('[data-btab-close]');
+  if (closeBtn) {
+    e.stopPropagation();
+    const bs = await api.browserCloseTab(closeBtn.dataset.btabClose);
+    applyBrowserState(bs);
+    return;
+  }
+  const pill = e.target.closest('[data-btab-id]');
+  if (pill) {
+    const bs = await api.browserSelectTab(pill.dataset.btabId);
+    applyBrowserState(bs);
+  }
+});
+
+// Middle-click a browser tab to close it (like Edge)
+els.browserTabsStrip.addEventListener('auxclick', async (e) => {
+  if (e.button !== 1) return;
+  const pill = e.target.closest('[data-btab-id]');
+  if (!pill) return;
+  e.preventDefault();
+  const bs = await api.browserCloseTab(pill.dataset.btabId);
+  applyBrowserState(bs);
+});
+
+els.formBrowserUrl.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const url = await api.browserNavigate(els.browserUrlInput.value);
+  if (url) {
+    state.currentBrowserUrl = url;
+    els.browserUrlInput.value = url;
+  }
+  els.browserUrlInput.blur();
+});
+
+els.btnBrowserBack.addEventListener('click', () => api.browserBack());
+els.btnBrowserForward.addEventListener('click', () => api.browserForward());
+els.btnBrowserReload.addEventListener('click', () => api.browserReload());
+els.btnBrowserExternal.addEventListener('click', () => {
+  const target = els.browserUrlInput.value || state.currentBrowserUrl;
+  if (target) api.openExternal(target);
+});
+
+api.onBrowserState((bs) => {
+  applyBrowserState(bs);
 });
 
 els.batchAllBtn.addEventListener('click', () => {
+  closeBatchMenu();
   state.selectedBatchId = 'all';
   refreshData();
 });
 
-els.batchList.addEventListener('click', async (e) => {
-  const deleteBtn = e.target.closest('[data-delete-batch]');
-  if (deleteBtn) {
-    const id = deleteBtn.dataset.deleteBatch;
-    const b = state.batches.find((x) => x.id === id);
-    if (!b) return;
+els.batchList.addEventListener('click', (e) => {
+  const menuBtn = e.target.closest('[data-batch-menu]');
+  if (menuBtn) {
+    e.stopPropagation();
+    openBatchMenu(menuBtn.dataset.batchMenu, menuBtn.getBoundingClientRect());
+    return;
+  }
+
+  const item = e.target.closest('[data-batch-id]');
+  if (item) {
+    closeBatchMenu();
+    state.selectedBatchId = item.dataset.batchId;
+    refreshData();
+  }
+});
+
+els.batchList.addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('[data-batch-row]');
+  if (!row) return;
+  e.preventDefault();
+  openBatchMenu(row.dataset.batchRow, {
+    left: e.clientX,
+    right: e.clientX + 8,
+    top: e.clientY,
+    bottom: e.clientY,
+    width: 8,
+  });
+});
+
+els.batchMenu.addEventListener('click', async (e) => {
+  const actionBtn = e.target.closest('[data-batch-menu-action]');
+  if (!actionBtn || actionBtn.disabled) return;
+  const action = actionBtn.dataset.batchMenuAction;
+  const id = state.openBatchMenuId;
+  closeBatchMenu();
+  if (!id) return;
+
+  const b = state.batches.find((x) => x.id === id);
+  if (!b) return;
+
+  if (action === 'rename') {
+    els.modalBatchTitle.textContent = 'Rename Batch';
+    els.formBatch.elements.batchId.value = b.id;
+    els.formBatch.elements.name.value = b.name;
+    els.formBatch.elements.description.value = b.description || '';
+    openModal('modal-batch');
+    return;
+  }
+
+  if (action === 'export') {
+    const res = await api.exportBatchBundle(id);
+    if (res?.outPath) {
+      showToast(`Exported ${res.count} card(s) to .cardconjurer`);
+    } else if (res?.reason) {
+      showToast(res.reason);
+    }
+    return;
+  }
+
+  if (action === 'delete') {
     if (state.batches.length <= 1) {
       showToast('Cannot delete the only remaining batch');
       return;
@@ -438,28 +586,11 @@ els.batchList.addEventListener('click', async (e) => {
     } catch (err) {
       showToast(err.message || 'Could not delete batch');
     }
-    return;
-  }
-
-  const editBtn = e.target.closest('[data-edit-batch]');
-  if (editBtn) {
-    const id = editBtn.dataset.editBatch;
-    const b = state.batches.find((x) => x.id === id);
-    if (!b) return;
-    els.modalBatchTitle.textContent = 'Rename Batch';
-    els.formBatch.elements.batchId.value = b.id;
-    els.formBatch.elements.name.value = b.name;
-    els.formBatch.elements.description.value = b.description || '';
-    openModal('modal-batch');
-    return;
-  }
-
-  const item = e.target.closest('[data-batch-id]');
-  if (item) {
-    state.selectedBatchId = item.dataset.batchId;
-    refreshData();
   }
 });
+
+document.querySelector('.sidebar')?.addEventListener('scroll', closeBatchMenu);
+window.addEventListener('resize', closeBatchMenu);
 
 els.searchInput.addEventListener('input', () => {
   state.search = els.searchInput.value;
@@ -573,13 +704,10 @@ document.getElementById('btn-pick-art').addEventListener('click', async () => {
 // Editor toolbar actions
 document.getElementById('btn-editor-save').addEventListener('click', async () => {
   try {
-    els.editorStatusText.textContent = 'Saving...';
     const targetBatch = state.selectedBatchId === 'all' ? state.batches[0]?.id : state.selectedBatchId;
     const saved = await api.saveFromEditor({ batchId: targetBatch });
-    els.editorStatusText.textContent = `Saved "${saved.title}"`;
     showToast(`Saved "${saved.title}" to library`);
   } catch (err) {
-    els.editorStatusText.textContent = 'Save failed';
     showToast(`Save failed: ${err.message}`);
   }
 });
@@ -661,8 +789,11 @@ els.formBatch.addEventListener('submit', async (e) => {
   await refreshData();
 });
 
-// Close modal buttons & overlay click & Escape
+// Close modal buttons & overlay click & Escape & batch menu outside click
 document.addEventListener('click', (e) => {
+  if (!els.batchMenu.hidden && !e.target.closest('#batch-menu') && !e.target.closest('[data-batch-menu]')) {
+    closeBatchMenu();
+  }
   const closeBtn = e.target.closest('[data-close-modal]');
   if (closeBtn) {
     closeModal(closeBtn.dataset.closeModal);
@@ -673,15 +804,47 @@ document.addEventListener('click', (e) => {
   }
 });
 
+window.addEventListener(
+  'wheel',
+  (e) => {
+    if (state.view !== 'editor' || (!e.ctrlKey && !e.metaKey)) return;
+    e.preventDefault();
+    api.stepEditorZoom(e.deltaY < 0 ? 1 : -1);
+  },
+  { passive: false }
+);
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    closeBatchMenu();
     for (const id of ['modal-new-card', 'modal-batch', 'modal-api']) {
       closeModal(id);
     }
   }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && state.view === 'editor') {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't' && state.modalOpenCount === 0) {
     e.preventDefault();
-    document.getElementById('btn-editor-save').click();
+    openNewBrowserTabAndFocus();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w' && state.view === 'browser' && state.activeBrowserTabId) {
+    e.preventDefault();
+    api.browserCloseTab(state.activeBrowserTabId).then(applyBrowserState);
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && state.view === 'editor') {
+    if (e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      document.getElementById('btn-editor-save').click();
+    } else if (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd') {
+      e.preventDefault();
+      api.stepEditorZoom(1);
+    } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+      e.preventDefault();
+      api.stepEditorZoom(-1);
+    } else if (e.key === '0' || e.code === 'Numpad0') {
+      e.preventDefault();
+      api.setEditorZoom(1);
+    }
   }
 });
 
@@ -693,7 +856,7 @@ api.onLibraryChanged(() => {
 api.onEditorCardChanged(({ cardId, title }) => {
   state.activeCardId = cardId;
   state.activeCardTitle = title || '';
-  if (title) {
+  if (cardId && title) {
     els.activeCardPill.textContent = title;
     els.activeCardPill.hidden = false;
   } else {
@@ -704,12 +867,49 @@ api.onEditorCardChanged(({ cardId, title }) => {
   }
 });
 
-api.onEditorStatus(({ message }) => {
-  if (message) els.editorStatusText.textContent = message;
+api.onEditorStatus(({ state: statusState, message }) => {
+  if (statusState === 'error' && message) {
+    showToast(message, 4000);
+  }
 });
+
+api.onEditorZoomChanged(({ percent }) => {
+  renderEditorZoom(percent);
+});
+
+api.onEditorSaveShortcut(() => {
+  if (state.view === 'editor') {
+    document.getElementById('btn-editor-save').click();
+  }
+});
+
+// Custom window controls
+function syncWindowMaxIcon(isMax) {
+  if (els.iconWinMax) els.iconWinMax.hidden = Boolean(isMax);
+  if (els.iconWinRestore) els.iconWinRestore.hidden = !isMax;
+  if (els.btnWinMax) {
+    els.btnWinMax.title = isMax ? 'Restore' : 'Maximize';
+    els.btnWinMax.setAttribute('aria-label', isMax ? 'Restore' : 'Maximize');
+  }
+}
+
+els.btnWinMin?.addEventListener('click', () => api.minimizeWindow());
+els.btnWinMax?.addEventListener('click', async () => {
+  const isMax = await api.toggleMaximizeWindow();
+  syncWindowMaxIcon(isMax);
+});
+els.btnWinClose?.addEventListener('click', () => api.closeWindow());
+api.onWindowMaximizedChanged(syncWindowMaxIcon);
 
 // Bootstrap
 (async () => {
   state.appInfo = await api.getAppInfo();
-  await Promise.all([refreshData(), refreshBrowserSettings()]);
+  const [zoom, isMax] = await Promise.all([
+    api.getEditorZoom(),
+    api.isWindowMaximized(),
+    refreshData(),
+    refreshBrowserState(),
+  ]);
+  if (zoom) renderEditorZoom(zoom.percent);
+  syncWindowMaxIcon(isMax);
 })();

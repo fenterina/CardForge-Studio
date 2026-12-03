@@ -5,6 +5,17 @@ contextBridge.exposeInMainWorld('cardForge', {
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   openLibraryFolder: () => ipcRenderer.invoke('app:openLibraryFolder'),
 
+  // Window controls
+  minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
+  toggleMaximizeWindow: () => ipcRenderer.invoke('window:toggleMaximize'),
+  closeWindow: () => ipcRenderer.invoke('window:close'),
+  isWindowMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+  onWindowMaximizedChanged: (cb) => {
+    const listener = (_evt, isMax) => cb(Boolean(isMax));
+    ipcRenderer.on('window:maximizedChanged', listener);
+    return () => ipcRenderer.removeListener('window:maximizedChanged', listener);
+  },
+
   // Batches
   listBatches: () => ipcRenderer.invoke('batches:list'),
   createBatch: (payload) => ipcRenderer.invoke('batches:create', payload),
@@ -33,16 +44,20 @@ contextBridge.exposeInMainWorld('cardForge', {
   reloadEditor: () => ipcRenderer.invoke('editor:reload'),
   resetEditorBlank: () => ipcRenderer.invoke('editor:resetBlank'),
   fitEditorArt: () => ipcRenderer.invoke('editor:fitArt'),
+  getEditorZoom: () => ipcRenderer.invoke('editor:getZoom'),
+  setEditorZoom: (factor) => ipcRenderer.invoke('editor:setZoom', factor),
+  stepEditorZoom: (direction) => ipcRenderer.invoke('editor:zoomStep', direction),
 
-  // Embedded Sheets / Web Browser Tab
+  // Embedded Multi-Tab Persistent Browser
   setBrowserVisible: (visible) => ipcRenderer.invoke('browser:setVisible', visible),
+  browserGetState: () => ipcRenderer.invoke('browser:getState'),
+  browserNewTab: (url) => ipcRenderer.invoke('browser:newTab', url),
+  browserSelectTab: (tabId) => ipcRenderer.invoke('browser:selectTab', tabId),
+  browserCloseTab: (tabId) => ipcRenderer.invoke('browser:closeTab', tabId),
   browserNavigate: (url) => ipcRenderer.invoke('browser:navigate', url),
   browserBack: () => ipcRenderer.invoke('browser:back'),
   browserForward: () => ipcRenderer.invoke('browser:forward'),
   browserReload: () => ipcRenderer.invoke('browser:reload'),
-  browserGetSettings: () => ipcRenderer.invoke('browser:getSettings'),
-  browserAddBookmark: (payload) => ipcRenderer.invoke('browser:addBookmark', payload),
-  browserRemoveBookmark: (id) => ipcRenderer.invoke('browser:removeBookmark', id),
 
   // Push events from main process (e.g. external AI / CLI updated the library)
   onBrowserState: (cb) => {
@@ -64,5 +79,15 @@ contextBridge.exposeInMainWorld('cardForge', {
     const listener = (_evt, payload) => cb(payload);
     ipcRenderer.on('editor:status', listener);
     return () => ipcRenderer.removeListener('editor:status', listener);
+  },
+  onEditorZoomChanged: (cb) => {
+    const listener = (_evt, payload) => cb(payload);
+    ipcRenderer.on('editor:zoomChanged', listener);
+    return () => ipcRenderer.removeListener('editor:zoomChanged', listener);
+  },
+  onEditorSaveShortcut: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('editor:saveShortcut', listener);
+    return () => ipcRenderer.removeListener('editor:saveShortcut', listener);
   },
 });

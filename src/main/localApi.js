@@ -62,17 +62,33 @@ function startLocalApi({ store, onLibraryChanged, onOpenCard, port = DEFAULT_POR
         const isThumb = pathname.startsWith('/thumbs/');
         const fname = path.basename(pathname);
         const abs = isThumb ? path.join(store.thumbsDir, fname) : store.artFilePath(fname);
-        if (!fs.existsSync(abs)) {
-          res.writeHead(404, { 'Access-Control-Allow-Origin': '*' });
-          return res.end('Not found');
-        }
         const ext = path.extname(abs).toLowerCase();
-        res.writeHead(200, {
-          'Content-Type': MIME_MAP[ext] || 'application/octet-stream',
-          'Access-Control-Allow-Origin': '*',
-          'Cache-Control': 'no-cache',
+        const stream = fs.createReadStream(abs);
+
+        stream.once('open', () => {
+          if (res.headersSent) return;
+          res.writeHead(200, {
+            'Content-Type': MIME_MAP[ext] || 'application/octet-stream',
+            'Access-Control-Allow-Origin': '*',
+            'Cache-Control': 'no-cache',
+          });
+          stream.pipe(res);
         });
-        return fs.createReadStream(abs).pipe(res);
+
+        stream.on('error', (err) => {
+          const status = err && err.code === 'ENOENT' ? 404 : 500;
+          if (!res.headersSent) {
+            res.writeHead(status, { 'Access-Control-Allow-Origin': '*' });
+            res.end(status === 404 ? 'Not found' : 'Failed to read file');
+          } else {
+            res.destroy();
+          }
+        });
+
+        res.on('close', () => {
+          if (!stream.destroyed) stream.destroy();
+        });
+        return;
       }
 
       // Health

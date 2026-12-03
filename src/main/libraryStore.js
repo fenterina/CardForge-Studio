@@ -173,7 +173,9 @@ class LibraryStore {
     const match = /^data:image\/png;base64,(.+)$/.exec(dataUrl || '');
     if (!match) return null;
     const outPath = this.thumbFilePath(cardId);
-    fs.writeFileSync(outPath, Buffer.from(match[1], 'base64'));
+    const tmpPath = `${outPath}.tmp`;
+    fs.writeFileSync(tmpPath, Buffer.from(match[1], 'base64'));
+    fs.renameSync(tmpPath, outPath);
     return `${cardId}.png`;
   }
 
@@ -378,8 +380,10 @@ class LibraryStore {
       cardData: existing.cardData,
     });
     if (existing.hasThumb) {
-      fs.copyFileSync(this.thumbFilePath(id), this.thumbFilePath(newCard.id));
-      return this.updateCard(newCard.id, { thumbFile: `${newCard.id}.png` });
+      try {
+        fs.copyFileSync(this.thumbFilePath(id), this.thumbFilePath(newCard.id));
+        return this.updateCard(newCard.id, { thumbFile: `${newCard.id}.png` });
+      } catch {}
     }
     return newCard;
   }
@@ -454,25 +458,45 @@ class LibraryStore {
 
   getSettings() {
     const defaults = {
+      editorZoom: 1,
       lastBrowserUrl: 'https://www.google.com/',
-      bookmarks: [
-        { id: 'bm_google', title: 'Google', url: 'https://www.google.com/' },
-        { id: 'bm_canva', title: 'Canva', url: 'https://www.canva.com/' },
-        { id: 'bm_scryfall', title: 'Scryfall', url: 'https://scryfall.com/' },
-      ],
+      browserTabs: null,
+      activeBrowserTabId: null,
     };
     const p = this.settingsFilePath();
-    if (!fs.existsSync(p)) return defaults;
+    if (!fs.existsSync(p)) {
+      const initialTab = { id: 'btab_home', title: 'Google', url: 'https://www.google.com/', favicon: '' };
+      return { ...defaults, browserTabs: [initialTab], activeBrowserTabId: initialTab.id };
+    }
     try {
       const raw = fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '');
       const parsed = JSON.parse(raw);
+      let tabs = Array.isArray(parsed.browserTabs)
+        ? parsed.browserTabs.filter((t) => t && typeof t.url === 'string' && /^https?:\/\//i.test(t.url))
+        : [];
+      if (!tabs.length) {
+        const seedUrl =
+          typeof parsed.lastBrowserUrl === 'string' &&
+          /^https?:\/\//i.test(parsed.lastBrowserUrl) &&
+          !parsed.lastBrowserUrl.includes('accounts.google.com') &&
+          !parsed.lastBrowserUrl.includes('/oauth/')
+            ? parsed.lastBrowserUrl
+            : 'https://www.google.com/';
+        const seedTitle = seedUrl.includes('canva.com') ? 'Canva' : seedUrl.includes('google.com') ? 'Google' : seedUrl.replace(/^https?:\/\//i, '').split('/')[0];
+        tabs = [{ id: 'btab_home', title: seedTitle, url: seedUrl, favicon: '' }];
+      }
+      const activeId = tabs.some((t) => t.id === parsed.activeBrowserTabId)
+        ? parsed.activeBrowserTabId
+        : tabs[0].id;
       return {
         ...defaults,
         ...parsed,
-        bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : defaults.bookmarks,
+        browserTabs: tabs,
+        activeBrowserTabId: activeId,
       };
     } catch {
-      return defaults;
+      const fallbackTab = { id: 'btab_home', title: 'Google', url: 'https://www.google.com/', favicon: '' };
+      return { ...defaults, browserTabs: [fallbackTab], activeBrowserTabId: fallbackTab.id };
     }
   }
 
