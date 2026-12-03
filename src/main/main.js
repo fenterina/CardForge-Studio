@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativeImage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -213,7 +213,11 @@ async function openCardInEditor(cardId) {
 }
 
 function createWindow() {
-  const iconPath = path.join(__dirname, '..', '..', 'assets', 'icon.ico');
+  const iconPngPath = path.join(__dirname, '..', '..', 'assets', 'icon.png');
+  const iconIcoPath = path.join(__dirname, '..', '..', 'assets', 'icon.ico');
+  const appIcon = fs.existsSync(iconPngPath)
+    ? nativeImage.createFromPath(iconPngPath)
+    : (fs.existsSync(iconIcoPath) ? nativeImage.createFromPath(iconIcoPath) : undefined);
 
   mainWindow = new BrowserWindow({
     width: 1460,
@@ -221,20 +225,23 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 700,
     title: 'CardForge Studio',
-    backgroundColor: '#0f1117',
+    backgroundColor: '#12141b',
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: '#14171f',
+      color: '#12141b',
       symbolColor: '#9aa4b8',
       height: TOPBAR_HEIGHT,
     },
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: appIcon,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
+  if (appIcon && !appIcon.isEmpty()) {
+    mainWindow.setIcon(appIcon);
+  }
 
   Menu.setApplicationMenu(null);
 

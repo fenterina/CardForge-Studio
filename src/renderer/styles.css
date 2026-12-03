@@ -1,24 +1,24 @@
 /* CardForge Studio — Sleek Antigravity-Inspired Deep Navy & Cobalt Studio UI */
 
 :root {
-  --bg-base: #0f1117;
-  --bg-chrome: #14171f;
-  --bg-surface: #1a1e29;
-  --bg-surface-hover: #212736;
-  --bg-input: #11141c;
-  --border-subtle: #232938;
-  --border-strong: #323b50;
+  --bg-base: #0b0d13;
+  --bg-chrome: #12141b;
+  --bg-surface: #171b26;
+  --bg-surface-hover: #1e2433;
+  --bg-input: #0e1119;
+  --border-subtle: #1f2534;
+  --border-strong: #2d364b;
 
   --text-primary: #eef2f8;
   --text-secondary: #9aa4b8;
   --text-muted: #69748c;
 
-  --accent: #3b82f6;
-  --accent-hover: #5294ff;
+  --accent: #2563eb;
+  --accent-hover: #3b82f6;
   --accent-ink: #ffffff;
-  --accent-soft: rgba(59, 130, 246, 0.16);
-  --accent-border: rgba(96, 165, 250, 0.36);
-  --accent-text: #8ab8ff;
+  --accent-soft: rgba(37, 99, 235, 0.18);
+  --accent-border: rgba(96, 165, 250, 0.34);
+  --accent-text: #93c5fd;
 
   --status-draft: #8b97b0;
   --status-review: #60a5fa;
@@ -31,7 +31,7 @@
   --radius-lg: 12px;
 
   --topbar-h: 38px;
-  --sidebar-w: 232px;
+  --sidebar-w: 228px;
 
   --font-sans: 'Inter', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace;
@@ -99,11 +99,10 @@ textarea:focus-visible {
   outline-offset: 1px;
 }
 
-/* ---- Compact Integrated Frameless Titlebar (38px) ---- */
+/* ---- Compact Integrated Frameless Titlebar (38px, seamless with sidebar) ---- */
 .topbar {
   height: var(--topbar-h);
   background: var(--bg-chrome);
-  border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -300,21 +299,22 @@ textarea:focus-visible {
 .workspace {
   height: calc(100vh - var(--topbar-h));
   position: relative;
+  background: var(--bg-chrome);
 }
 
 .library-layout {
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
   height: 100%;
+  background: var(--bg-chrome);
 }
 
-/* ---- Sidebar ---- */
+/* ---- Sidebar (seamless with topbar, no dividing lines) ---- */
 .sidebar {
   background: var(--bg-chrome);
-  border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  padding: 12px 8px;
+  padding: 6px 8px 12px;
   overflow-y: auto;
 }
 
@@ -453,8 +453,12 @@ textarea:focus-visible {
   color: var(--text-primary);
 }
 
-/* ---- Library Main ---- */
+/* ---- Library Main (Antigravity-style recessed dark panel) ---- */
 .library-main {
+  background: var(--bg-base);
+  border-top: 1px solid var(--border-subtle);
+  border-left: 1px solid var(--border-subtle);
+  border-top-left-radius: var(--radius-md);
   padding: 20px 26px 36px;
   overflow-y: auto;
   min-width: 0;
