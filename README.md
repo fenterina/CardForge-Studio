@@ -22,7 +22,7 @@ Your batches, saved cards, artwork, and pinned Google Sheets links are automatic
 
 - **Batches & Library Tab:** Organize card orders into batches, sort by **oldest or newest created/saved date**, search & filter by frame style or status (`Draft`, `Review`, `Ready`, `Exported`), duplicate previous cards as templates, and import/export `.cardconjurer` files.
 - **Card Editor Tab (Full CardConjurer Engine):** Click any card in a batch to open and tweak it live — with direct **scroll-wheel zoom**, **click-and-drag art panning**, **double-click auto-fit**, **Save to Batch (`Ctrl+S`)**, and full high-res **Export PNG**.
-- **Sheets / Web Tab:** Keep your **Google Sheets** order tracker (or Canva reference library) open right next to your Card Editor in the same window. Paste any URL and click **`+ Pin Link`** to keep it 1 click away — your login and pinned links stay saved across restarts.
+- **Browser Tab:** Built-in general browser right next to the Card Editor for searching Google, opening **Canva** reference libraries, **Scryfall**, or shared **Google Sheets** links. Paste any URL or search query, click **`+ Pin Link`** to save 1-click bookmarks, or use the external-browser button to open pages that require Google Sign-In in your system browser.
 - **Local Automation API:** Built-in local API (`http://127.0.0.1:47821`) so scripts and AI assistants can create batches, push ready-to-edit cards with artwork, and open cards directly in the editor.
 
 ---

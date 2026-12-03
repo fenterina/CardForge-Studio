@@ -8,7 +8,6 @@ const { startLocalApi, DEFAULT_PORT } = require('./localApi');
 const TOPBAR_HEIGHT = 38;
 const BROWSER_BAR_HEIGHT = 40;
 const CARDCONJURER_URL = 'https://cardconjurer.app/';
-const CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 
 let mainWindow = null;
 let editorView = null;
@@ -94,8 +93,8 @@ function setBrowserVisible(visible) {
     editorView?.setVisible(false);
     if (!browserLoaded && browserView) {
       browserLoaded = true;
-      const startUrl = store.getSettings().lastBrowserUrl || 'https://docs.google.com/spreadsheets/';
-      browserView.webContents.loadURL(startUrl, { userAgent: CHROME_UA });
+      const startUrl = store.getSettings().lastBrowserUrl || 'https://www.google.com/';
+      browserView.webContents.loadURL(startUrl);
     }
   }
   if (!browserView) return;
@@ -105,7 +104,7 @@ function setBrowserVisible(visible) {
 
 function normalizeUrl(raw) {
   const s = String(raw || '').trim();
-  if (!s) return 'https://docs.google.com/spreadsheets/';
+  if (!s) return 'https://www.google.com/';
   if (/^https?:\/\//i.test(s)) return s;
   if (s.includes('.') && !s.includes(' ')) return `https://${s}`;
   return `https://www.google.com/search?q=${encodeURIComponent(s)}`;
@@ -300,7 +299,7 @@ function createWindow() {
   mainWindow.contentView.addChildView(editorView);
   editorView.setVisible(false);
 
-  // Embedded Web / Google Sheets browser tab (persists login session & uses desktop Chrome UA)
+  // Embedded general Browser tab (Canva, Scryfall, shared Sheets, web search, references)
   browserView = new WebContentsView({
     webPreferences: {
       contextIsolation: true,
@@ -308,7 +307,6 @@ function createWindow() {
       partition: 'persist:cardforge-browser',
     },
   });
-  browserView.webContents.setUserAgent(CHROME_UA);
   mainWindow.contentView.addChildView(browserView);
   browserView.setVisible(false);
   layoutViews();
@@ -317,7 +315,7 @@ function createWindow() {
     if (!browserView || !mainWindow) return;
     const wc = browserView.webContents;
     const url = wc.getURL();
-    if (url && /^https?:\/\//i.test(url)) {
+    if (url && /^https?:\/\//i.test(url) && !url.includes('accounts.google.com')) {
       store.saveSettings({ lastBrowserUrl: url });
     }
     mainWindow.webContents.send('browser:state', {
@@ -335,9 +333,8 @@ function createWindow() {
   browserView.webContents.on('did-start-loading', sendBrowserState);
   browserView.webContents.on('did-stop-loading', sendBrowserState);
   browserView.webContents.setWindowOpenHandler(({ url }) => {
-    // Keep Google OAuth popups / new-tab sheet links smooth inside the browser tab
     if (url && /^https?:\/\//i.test(url)) {
-      browserView.webContents.loadURL(url, { userAgent: CHROME_UA });
+      browserView.webContents.loadURL(url);
     }
     return { action: 'deny' };
   });
@@ -736,7 +733,7 @@ function registerIpc() {
     if (!browserView) return false;
     const url = normalizeUrl(rawUrl);
     browserLoaded = true;
-    browserView.webContents.loadURL(url, { userAgent: CHROME_UA });
+    browserView.webContents.loadURL(url);
     return url;
   });
   ipcMain.handle('browser:back', () => {

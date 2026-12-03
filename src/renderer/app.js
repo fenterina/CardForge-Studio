@@ -10,8 +10,8 @@ const state = {
   batches: [],
   cards: [],
   bookmarks: [],
-  currentBrowserUrl: 'https://docs.google.com/spreadsheets/',
-  currentBrowserTitle: 'Google Sheets',
+  currentBrowserUrl: 'https://www.google.com/',
+  currentBrowserTitle: 'Google',
   activeCardId: null,
   activeCardTitle: '',
   appInfo: null,
@@ -387,6 +387,9 @@ api.onBrowserState((bs) => {
     state.currentBrowserUrl = bs.url;
     if (document.activeElement !== els.browserUrlInput) {
       els.browserUrlInput.value = bs.url;
+    }
+    if (bs.url.includes('accounts.google.com')) {
+      showToast('Google blocks sign-in inside embedded apps — use the external browser button (top right) or a shareable link.', 5500);
     }
   }
   if (bs.title) state.currentBrowserTitle = bs.title;

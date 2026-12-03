@@ -454,9 +454,11 @@ class LibraryStore {
 
   getSettings() {
     const defaults = {
-      lastBrowserUrl: 'https://docs.google.com/spreadsheets/',
+      lastBrowserUrl: 'https://www.google.com/',
       bookmarks: [
-        { id: 'bm_sheets', title: 'Google Sheets', url: 'https://docs.google.com/spreadsheets/' },
+        { id: 'bm_google', title: 'Google', url: 'https://www.google.com/' },
+        { id: 'bm_canva', title: 'Canva', url: 'https://www.canva.com/' },
+        { id: 'bm_scryfall', title: 'Scryfall', url: 'https://scryfall.com/' },
       ],
     };
     const p = this.settingsFilePath();
