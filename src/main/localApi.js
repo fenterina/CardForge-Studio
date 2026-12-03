@@ -118,6 +118,7 @@ function startLocalApi({ store, onLibraryChanged, onOpenCard, port = DEFAULT_POR
           search: urlObj.searchParams.get('search'),
           style: urlObj.searchParams.get('style'),
           status: urlObj.searchParams.get('status'),
+          sort: urlObj.searchParams.get('sort') || 'updated-desc',
         });
         return sendJson(res, 200, { cards });
       }

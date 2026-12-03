@@ -34,7 +34,22 @@ contextBridge.exposeInMainWorld('cardForge', {
   resetEditorBlank: () => ipcRenderer.invoke('editor:resetBlank'),
   fitEditorArt: () => ipcRenderer.invoke('editor:fitArt'),
 
+  // Embedded Sheets / Web Browser Tab
+  setBrowserVisible: (visible) => ipcRenderer.invoke('browser:setVisible', visible),
+  browserNavigate: (url) => ipcRenderer.invoke('browser:navigate', url),
+  browserBack: () => ipcRenderer.invoke('browser:back'),
+  browserForward: () => ipcRenderer.invoke('browser:forward'),
+  browserReload: () => ipcRenderer.invoke('browser:reload'),
+  browserGetSettings: () => ipcRenderer.invoke('browser:getSettings'),
+  browserAddBookmark: (payload) => ipcRenderer.invoke('browser:addBookmark', payload),
+  browserRemoveBookmark: (id) => ipcRenderer.invoke('browser:removeBookmark', id),
+
   // Push events from main process (e.g. external AI / CLI updated the library)
+  onBrowserState: (cb) => {
+    const listener = (_evt, payload) => cb(payload);
+    ipcRenderer.on('browser:state', listener);
+    return () => ipcRenderer.removeListener('browser:state', listener);
+  },
   onLibraryChanged: (cb) => {
     const listener = () => cb();
     ipcRenderer.on('library:changed', listener);

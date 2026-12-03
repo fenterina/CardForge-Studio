@@ -1,42 +1,57 @@
 # CardForge Studio
 
-Standalone Windows desktop studio for creating, organizing, and editing custom trading cards in batches — with a Canva-style visual library, live embedded CardConjurer editor, and a built-in local API for AI agents and scripts.
+A standalone Windows desktop app for creating, organizing, and editing custom trading cards in batches — with a visual Canva-style library, a live CardConjurer editor, and an embedded **Sheets / Web** tab for your order spreadsheets.
+
+---
+
+## Download & Install (Windows — No Coding Required)
+
+You do **not** need Node.js, Git, or any programming tools to use CardForge Studio.
+
+1. Go to the **[Latest Release page](https://github.com/fenterina/CardForge-Studio/releases/latest)**.
+2. Under **Assets**, click **`CardForge Studio-1.0.0-win-portable.exe`** to download it.
+3. Double-click the downloaded `.exe` file to open **CardForge Studio**.
+   - *Windows SmartScreen note:* Because this is a free, unsigned indie app, Windows may show a *"Windows protected your PC"* popup the first time you open it. Click **More info** -> **Run anyway**.
+4. *(Optional)* Right-click the **CardForge Studio** icon on your taskbar and click **Pin to taskbar** for 1-click access anytime.
+
+Your batches, saved cards, artwork, and pinned Google Sheets links are automatically saved on your PC (`%AppData%\CardForge Studio\library`) so you never lose your work between updates.
+
+---
 
 ## Features
 
-- **Canva-Style Batches & Previous Works Tab:** Group orders into batches (e.g., `Batch 12.1.0`, `Holiday Rush`), search & filter by frame style or status (`Draft`, `Review`, `Ready`, `Exported`), duplicate past cards as templates, and see live card thumbnails at a glance.
-- **One-Click Live Editing:** Click any card in a batch to open it directly in the embedded CardConjurer editor — no browser tabs, no manual `.cardconjurer` uploading, and no 5 MB browser storage cap on high-res artwork.
-- **Standalone Desktop App:** Pin directly to the Windows taskbar or package as a portable `.exe` for GitHub Releases.
-- **Direct Local API & CLI (No Browser Automation Needed):** External scripts and AI assistants can create batches, push ready-to-edit cards with local artwork, and open cards straight in the editor via `http://127.0.0.1:47821` or `node cli/add-card.mjs`.
-- **`.cardconjurer` Compatible:** Import existing `.cardconjurer` files or export entire batches as `.cardconjurer` bundles and full high-res PNGs.
+- **Batches & Library Tab:** Organize card orders into batches, sort by **oldest or newest created/saved date**, search & filter by frame style or status (`Draft`, `Review`, `Ready`, `Exported`), duplicate previous cards as templates, and import/export `.cardconjurer` files.
+- **Card Editor Tab (Full CardConjurer Engine):** Click any card in a batch to open and tweak it live — with direct **scroll-wheel zoom**, **click-and-drag art panning**, **double-click auto-fit**, **Save to Batch (`Ctrl+S`)**, and full high-res **Export PNG**.
+- **Sheets / Web Tab:** Keep your **Google Sheets** order tracker (or Canva reference library) open right next to your Card Editor in the same window. Paste any URL and click **`+ Pin Link`** to keep it 1 click away — your login and pinned links stay saved across restarts.
+- **Local Automation API:** Built-in local API (`http://127.0.0.1:47821`) so scripts and AI assistants can create batches, push ready-to-edit cards with artwork, and open cards directly in the editor.
 
-## Quick Start (Development)
+---
+
+## For Developers (Building from Source)
+
+Requires [Node.js](https://nodejs.org/) (v18+).
 
 ```bash
+git clone https://github.com/fenterina/CardForge-Studio.git
+cd CardForge-Studio
 npm install
 npm start
 ```
 
-## Build Downloadable Windows `.exe` (for GitHub Releases)
+To package a standalone Windows portable `.exe` into `dist/`:
 
 ```bash
 npm run build
 ```
 
-This creates a standalone portable executable inside `dist/` (e.g., `CardForge Studio-1.0.0-win-portable.exe`) that anyone can download, run, and pin to their Windows taskbar.
-
-> **Want to rename the app?** Edit `name`, `productName`, `build.appId`, and `build.productName` in `package.json`, then run `npm run build`.
-
-## Direct AI / Script Access (Local REST API)
-
-When CardForge Studio is running, a local-only API listens on `http://127.0.0.1:47821`:
+### Local REST API (`http://127.0.0.1:47821`)
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Check server status & library path |
 | `GET` | `/api/batches` | List all batches and card counts |
 | `POST` | `/api/batches` | Create a new batch (`{ "name": "Batch 12.2.0" }`) |
-| `GET` | `/api/cards` | List cards (`?batchId=...&search=...&style=...&status=...`) |
+| `GET` | `/api/cards` | List cards (`?batchId=&search=&style=&status=&sort=created-asc`) |
 | `POST` | `/api/cards` | Create 1 or more editable cards in a batch |
 | `PATCH` | `/api/cards/:id` | Update card metadata, status, or card data |
 | `POST` | `/api/cards/:id/open` | Focus the app and load the card live in the editor |

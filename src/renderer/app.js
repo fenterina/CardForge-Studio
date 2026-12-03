@@ -1,13 +1,17 @@
 const api = window.cardForge;
 
 const state = {
-  view: 'library', // 'library' | 'editor'
+  view: 'library', // 'library' | 'editor' | 'browser'
   selectedBatchId: 'all',
   search: '',
   filterStyle: 'all',
   filterStatus: 'all',
+  sortBy: 'updated-desc',
   batches: [],
   cards: [],
+  bookmarks: [],
+  currentBrowserUrl: 'https://docs.google.com/spreadsheets/',
+  currentBrowserTitle: 'Google Sheets',
   activeCardId: null,
   activeCardTitle: '',
   appInfo: null,
@@ -18,6 +22,7 @@ const state = {
 const els = {
   tabLibrary: document.getElementById('tab-library'),
   tabEditor: document.getElementById('tab-editor'),
+  tabBrowser: document.getElementById('tab-browser'),
   activeCardPill: document.getElementById('active-card-pill'),
   libraryActions: document.getElementById('library-actions'),
   editorActions: document.getElementById('editor-actions'),
@@ -25,6 +30,16 @@ const els = {
 
   viewLibrary: document.getElementById('view-library'),
   viewEditorBackdrop: document.getElementById('view-editor-backdrop'),
+  viewBrowser: document.getElementById('view-browser'),
+
+  btnBrowserBack: document.getElementById('btn-browser-back'),
+  btnBrowserForward: document.getElementById('btn-browser-forward'),
+  btnBrowserReload: document.getElementById('btn-browser-reload'),
+  btnBrowserPin: document.getElementById('btn-browser-pin'),
+  btnBrowserExternal: document.getElementById('btn-browser-external'),
+  formBrowserUrl: document.getElementById('form-browser-url'),
+  browserUrlInput: document.getElementById('browser-url-input'),
+  browserBookmarks: document.getElementById('browser-bookmarks'),
 
   batchAllBtn: document.getElementById('batch-all-btn'),
   countAll: document.getElementById('count-all'),
@@ -35,6 +50,7 @@ const els = {
   searchInput: document.getElementById('search-input'),
   filterStyle: document.getElementById('filter-style'),
   filterStatus: document.getElementById('filter-status'),
+  sortCards: document.getElementById('sort-cards'),
   cardsGrid: document.getElementById('cards-grid'),
   emptyState: document.getElementById('empty-state'),
 
@@ -78,28 +94,46 @@ function styleLabel(style) {
   return 'Standard';
 }
 
+function formatCardDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
 // ---- View Switching & Native WebContentsView Sync ----
 
-async function syncEditorVisibility() {
-  const shouldShow = state.view === 'editor' && state.modalOpenCount === 0;
-  await api.setEditorVisible(shouldShow);
+async function syncNativeViews() {
+  const noModal = state.modalOpenCount === 0;
+  await api.setEditorVisible(state.view === 'editor' && noModal);
+  await api.setBrowserVisible(state.view === 'browser' && noModal);
 }
 
 async function switchView(view) {
   state.view = view;
   const isLib = view === 'library';
+  const isEditor = view === 'editor';
+  const isBrowser = view === 'browser';
 
   els.tabLibrary.classList.toggle('is-active', isLib);
   els.tabLibrary.setAttribute('aria-selected', String(isLib));
-  els.tabEditor.classList.toggle('is-active', !isLib);
-  els.tabEditor.setAttribute('aria-selected', String(!isLib));
+  els.tabEditor.classList.toggle('is-active', isEditor);
+  els.tabEditor.setAttribute('aria-selected', String(isEditor));
+  els.tabBrowser.classList.toggle('is-active', isBrowser);
+  els.tabBrowser.setAttribute('aria-selected', String(isBrowser));
 
   els.libraryActions.hidden = !isLib;
-  els.editorActions.hidden = isLib;
+  els.editorActions.hidden = !isEditor;
   els.viewLibrary.hidden = !isLib;
-  els.viewEditorBackdrop.hidden = isLib;
+  els.viewEditorBackdrop.hidden = !isEditor;
+  els.viewBrowser.hidden = !isBrowser;
 
-  await syncEditorVisibility();
+  await syncNativeViews();
   if (isLib) {
     await refreshData();
   }
@@ -110,7 +144,7 @@ function openModal(id) {
   if (!el || !el.hidden) return;
   el.hidden = false;
   state.modalOpenCount += 1;
-  syncEditorVisibility();
+  syncNativeViews();
 }
 
 function closeModal(id) {
@@ -118,7 +152,7 @@ function closeModal(id) {
   if (!el || el.hidden) return;
   el.hidden = true;
   state.modalOpenCount = Math.max(0, state.modalOpenCount - 1);
-  syncEditorVisibility();
+  syncNativeViews();
 }
 
 // ---- Data Loading & Rendering ----
@@ -132,6 +166,7 @@ async function refreshData() {
       search: state.search,
       style: state.filterStyle,
       status: state.filterStatus,
+      sort: state.sortBy,
     }),
   ]);
 
@@ -217,6 +252,7 @@ function renderCards() {
               <h3 class="card-title" title="${escapeHtml(card.title)}">${escapeHtml(card.title)}</h3>
               <span class="style-tag">${styleLabel(card.style)}</span>
             </div>
+            <div class="card-time">${state.sortBy.startsWith('created') ? 'Created ' + formatCardDate(card.createdAt) : 'Saved ' + formatCardDate(card.updatedAt || card.createdAt)}</div>
 
             <div class="card-controls-row">
               <select class="status-select" data-action="status" data-card-id="${escapeHtml(card.id)}" data-status="${escapeHtml(card.status)}" aria-label="Card status">
@@ -273,6 +309,90 @@ async function openCard(cardId) {
 
 els.tabLibrary.addEventListener('click', () => switchView('library'));
 els.tabEditor.addEventListener('click', () => switchView('editor'));
+els.tabBrowser.addEventListener('click', () => switchView('browser'));
+
+// Browser tab controls & pinned links
+function renderBookmarks() {
+  els.browserBookmarks.innerHTML = state.bookmarks
+    .map(
+      (b) => `
+      <span class="bookmark-chip" data-bm-url="${escapeHtml(b.url)}" title="${escapeHtml(b.url)}">
+        <span>${escapeHtml(b.title)}</span>
+        <button class="bookmark-remove" data-bm-remove="${escapeHtml(b.id)}" title="Remove pinned link">×</button>
+      </span>
+    `
+    )
+    .join('');
+}
+
+async function refreshBrowserSettings() {
+  const s = await api.browserGetSettings();
+  state.bookmarks = s.bookmarks || [];
+  if (s.lastBrowserUrl && !els.browserUrlInput.value) {
+    state.currentBrowserUrl = s.lastBrowserUrl;
+    els.browserUrlInput.value = s.lastBrowserUrl;
+  }
+  renderBookmarks();
+}
+
+els.formBrowserUrl.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const url = await api.browserNavigate(els.browserUrlInput.value);
+  if (url) {
+    state.currentBrowserUrl = url;
+    els.browserUrlInput.value = url;
+  }
+});
+
+els.btnBrowserBack.addEventListener('click', () => api.browserBack());
+els.btnBrowserForward.addEventListener('click', () => api.browserForward());
+els.btnBrowserReload.addEventListener('click', () => api.browserReload());
+els.btnBrowserExternal.addEventListener('click', () => {
+  const target = els.browserUrlInput.value || state.currentBrowserUrl;
+  if (target) api.openExternal(target);
+});
+
+els.btnBrowserPin.addEventListener('click', async () => {
+  const url = (els.browserUrlInput.value || state.currentBrowserUrl || '').trim();
+  if (!url) return showToast('Enter or open a link first');
+  const title = (state.currentBrowserTitle || '')
+    .replace(/\s*-\s*Google Sheets$/i, '')
+    .trim()
+    .slice(0, 26) || url.replace(/^https?:\/\//i, '').slice(0, 26);
+  const s = await api.browserAddBookmark({ title, url });
+  state.bookmarks = s.bookmarks || [];
+  renderBookmarks();
+  showToast(`Pinned "${title}"`);
+});
+
+els.browserBookmarks.addEventListener('click', async (e) => {
+  const removeBtn = e.target.closest('[data-bm-remove]');
+  if (removeBtn) {
+    e.stopPropagation();
+    const s = await api.browserRemoveBookmark(removeBtn.dataset.bmRemove);
+    state.bookmarks = s.bookmarks || [];
+    renderBookmarks();
+    return;
+  }
+  const chip = e.target.closest('[data-bm-url]');
+  if (chip) {
+    const url = chip.dataset.bmUrl;
+    els.browserUrlInput.value = url;
+    await api.browserNavigate(url);
+  }
+});
+
+api.onBrowserState((bs) => {
+  if (bs.url) {
+    state.currentBrowserUrl = bs.url;
+    if (document.activeElement !== els.browserUrlInput) {
+      els.browserUrlInput.value = bs.url;
+    }
+  }
+  if (bs.title) state.currentBrowserTitle = bs.title;
+  els.btnBrowserBack.disabled = !bs.canGoBack;
+  els.btnBrowserForward.disabled = !bs.canGoForward;
+});
 
 els.batchAllBtn.addEventListener('click', () => {
   state.selectedBatchId = 'all';
@@ -312,6 +432,11 @@ els.filterStyle.addEventListener('change', () => {
 
 els.filterStatus.addEventListener('change', () => {
   state.filterStatus = els.filterStatus.value;
+  refreshData();
+});
+
+els.sortCards.addEventListener('change', () => {
+  state.sortBy = els.sortCards.value;
   refreshData();
 });
 
@@ -545,5 +670,5 @@ api.onEditorStatus(({ message }) => {
 // Bootstrap
 (async () => {
   state.appInfo = await api.getAppInfo();
-  await refreshData();
+  await Promise.all([refreshData(), refreshBrowserSettings()]);
 })();

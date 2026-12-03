@@ -179,10 +179,10 @@ class LibraryStore {
 
   // ---- Cards ----
 
-  listCards({ batchId = null, search = '', style = '', status = '' } = {}) {
+  listCards({ batchId = null, search = '', style = '', status = '', sort = 'updated-desc' } = {}) {
     const idx = this.readIndex();
     const q = String(search || '').trim().toLowerCase();
-    return idx.cards
+    const filtered = idx.cards
       .filter((c) => {
         if (batchId && batchId !== 'all' && c.batchId !== batchId) return false;
         if (style && style !== 'all' && c.style !== style) return false;
@@ -197,6 +197,29 @@ class LibraryStore {
         ...c,
         hasThumb: Boolean(c.thumbFile && fs.existsSync(path.join(this.thumbsDir, c.thumbFile))),
       }));
+
+    const timeOf = (val) => {
+      const t = Date.parse(val || '');
+      return Number.isFinite(t) ? t : 0;
+    };
+
+    filtered.sort((a, b) => {
+      switch (sort) {
+        case 'created-asc':
+          return timeOf(a.createdAt) - timeOf(b.createdAt);
+        case 'created-desc':
+          return timeOf(b.createdAt) - timeOf(a.createdAt);
+        case 'updated-asc':
+          return timeOf(a.updatedAt || a.createdAt) - timeOf(b.updatedAt || b.createdAt);
+        case 'title-asc':
+          return String(a.title || '').localeCompare(String(b.title || ''));
+        case 'updated-desc':
+        default:
+          return timeOf(b.updatedAt || b.createdAt) - timeOf(a.updatedAt || a.createdAt);
+      }
+    });
+
+    return filtered;
   }
 
   getCard(id) {
@@ -421,6 +444,61 @@ class LibraryStore {
     }
     fs.writeFileSync(outPath, JSON.stringify(bundle, null, 2), 'utf8');
     return { count: bundle.length, outPath };
+  }
+
+  // ---- Browser Bookmarks & Settings ----
+
+  settingsFilePath() {
+    return path.join(this.rootDir, 'settings.json');
+  }
+
+  getSettings() {
+    const defaults = {
+      lastBrowserUrl: 'https://docs.google.com/spreadsheets/',
+      bookmarks: [
+        { id: 'bm_sheets', title: 'Google Sheets', url: 'https://docs.google.com/spreadsheets/' },
+      ],
+    };
+    const p = this.settingsFilePath();
+    if (!fs.existsSync(p)) return defaults;
+    try {
+      const raw = fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw);
+      return {
+        ...defaults,
+        ...parsed,
+        bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : defaults.bookmarks,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  saveSettings(patch) {
+    const current = this.getSettings();
+    const next = { ...current, ...patch };
+    fs.writeFileSync(this.settingsFilePath(), JSON.stringify(next, null, 2), 'utf8');
+    return next;
+  }
+
+  addBookmark({ title, url }) {
+    const settings = this.getSettings();
+    const cleanUrl = String(url || '').trim();
+    if (!cleanUrl) throw new Error('URL is required');
+    const cleanTitle = String(title || '').trim() || cleanUrl.replace(/^https?:\/\//i, '').slice(0, 28);
+    const existing = settings.bookmarks.find((b) => b.url === cleanUrl);
+    if (existing) {
+      existing.title = cleanTitle;
+    } else {
+      settings.bookmarks.push({ id: uid('bm'), title: cleanTitle, url: cleanUrl });
+    }
+    return this.saveSettings({ bookmarks: settings.bookmarks });
+  }
+
+  removeBookmark(id) {
+    const settings = this.getSettings();
+    const next = settings.bookmarks.filter((b) => b.id !== id);
+    return this.saveSettings({ bookmarks: next });
   }
 }
 

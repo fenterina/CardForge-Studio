@@ -6,14 +6,19 @@ const { LibraryStore, safeFileName } = require('./libraryStore');
 const { startLocalApi, DEFAULT_PORT } = require('./localApi');
 
 const TOPBAR_HEIGHT = 38;
+const BROWSER_BAR_HEIGHT = 40;
 const CARDCONJURER_URL = 'https://cardconjurer.app/';
+const CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 
 let mainWindow = null;
 let editorView = null;
+let browserView = null;
 let store = null;
 let apiPort = DEFAULT_PORT;
 let apiServer = null;
 let editorVisible = false;
+let browserVisible = false;
+let browserLoaded = false;
 let editorReady = false;
 let activeCardId = null;
 
@@ -49,22 +54,61 @@ function writePointerFile(libraryDir, port) {
   }
 }
 
-function layoutEditorView() {
-  if (!mainWindow || !editorView) return;
+function layoutViews() {
+  if (!mainWindow) return;
   const [width, height] = mainWindow.getContentSize();
-  editorView.setBounds({
-    x: 0,
-    y: TOPBAR_HEIGHT,
-    width: Math.max(0, width),
-    height: Math.max(0, height - TOPBAR_HEIGHT),
-  });
+  if (editorView) {
+    editorView.setBounds({
+      x: 0,
+      y: TOPBAR_HEIGHT,
+      width: Math.max(0, width),
+      height: Math.max(0, height - TOPBAR_HEIGHT),
+    });
+  }
+  if (browserView) {
+    const topOffset = TOPBAR_HEIGHT + BROWSER_BAR_HEIGHT;
+    browserView.setBounds({
+      x: 0,
+      y: topOffset,
+      width: Math.max(0, width),
+      height: Math.max(0, height - topOffset),
+    });
+  }
 }
 
 function setEditorVisible(visible) {
   editorVisible = Boolean(visible);
+  if (editorVisible) {
+    browserVisible = false;
+    browserView?.setVisible(false);
+  }
   if (!editorView) return;
   editorView.setVisible(editorVisible);
-  if (editorVisible) layoutEditorView();
+  if (editorVisible) layoutViews();
+}
+
+function setBrowserVisible(visible) {
+  browserVisible = Boolean(visible);
+  if (browserVisible) {
+    editorVisible = false;
+    editorView?.setVisible(false);
+    if (!browserLoaded && browserView) {
+      browserLoaded = true;
+      const startUrl = store.getSettings().lastBrowserUrl || 'https://docs.google.com/spreadsheets/';
+      browserView.webContents.loadURL(startUrl, { userAgent: CHROME_UA });
+    }
+  }
+  if (!browserView) return;
+  browserView.setVisible(browserVisible);
+  if (browserVisible) layoutViews();
+}
+
+function normalizeUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'https://docs.google.com/spreadsheets/';
+  if (/^https?:\/\//i.test(s)) return s;
+  if (s.includes('.') && !s.includes(' ')) return `https://${s}`;
+  return `https://www.google.com/search?q=${encodeURIComponent(s)}`;
 }
 
 async function waitForEditorReady(timeoutMs = 20000) {
@@ -255,7 +299,48 @@ function createWindow() {
 
   mainWindow.contentView.addChildView(editorView);
   editorView.setVisible(false);
-  layoutEditorView();
+
+  // Embedded Web / Google Sheets browser tab (persists login session & uses desktop Chrome UA)
+  browserView = new WebContentsView({
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      partition: 'persist:cardforge-browser',
+    },
+  });
+  browserView.webContents.setUserAgent(CHROME_UA);
+  mainWindow.contentView.addChildView(browserView);
+  browserView.setVisible(false);
+  layoutViews();
+
+  const sendBrowserState = () => {
+    if (!browserView || !mainWindow) return;
+    const wc = browserView.webContents;
+    const url = wc.getURL();
+    if (url && /^https?:\/\//i.test(url)) {
+      store.saveSettings({ lastBrowserUrl: url });
+    }
+    mainWindow.webContents.send('browser:state', {
+      url,
+      title: wc.getTitle(),
+      canGoBack: wc.navigationHistory ? wc.navigationHistory.canGoBack() : wc.canGoBack(),
+      canGoForward: wc.navigationHistory ? wc.navigationHistory.canGoForward() : wc.canGoForward(),
+      loading: wc.isLoading(),
+    });
+  };
+
+  browserView.webContents.on('did-navigate', sendBrowserState);
+  browserView.webContents.on('did-navigate-in-page', sendBrowserState);
+  browserView.webContents.on('page-title-updated', sendBrowserState);
+  browserView.webContents.on('did-start-loading', sendBrowserState);
+  browserView.webContents.on('did-stop-loading', sendBrowserState);
+  browserView.webContents.setWindowOpenHandler(({ url }) => {
+    // Keep Google OAuth popups / new-tab sheet links smooth inside the browser tab
+    if (url && /^https?:\/\//i.test(url)) {
+      browserView.webContents.loadURL(url, { userAgent: CHROME_UA });
+    }
+    return { action: 'deny' };
+  });
 
   editorView.webContents.loadURL(CARDCONJURER_URL);
   editorView.webContents.on('did-finish-load', () => {
@@ -453,15 +538,17 @@ function createWindow() {
     });
   });
 
-  mainWindow.on('resize', layoutEditorView);
-  mainWindow.on('maximize', () => setTimeout(layoutEditorView, 60));
-  mainWindow.on('unmaximize', () => setTimeout(layoutEditorView, 60));
+  mainWindow.on('resize', layoutViews);
+  mainWindow.on('maximize', () => setTimeout(layoutViews, 60));
+  mainWindow.on('unmaximize', () => setTimeout(layoutViews, 60));
 
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 
   mainWindow.on('closed', () => {
     mainWindow = null;
     editorView = null;
+    browserView = null;
+    browserLoaded = false;
   });
 }
 
@@ -639,6 +726,42 @@ function registerIpc() {
     `);
     return true;
   });
+
+  // Embedded Sheets / Web Browser Tab
+  ipcMain.handle('browser:setVisible', (_e, visible) => {
+    setBrowserVisible(visible);
+    return true;
+  });
+  ipcMain.handle('browser:navigate', (_e, rawUrl) => {
+    if (!browserView) return false;
+    const url = normalizeUrl(rawUrl);
+    browserLoaded = true;
+    browserView.webContents.loadURL(url, { userAgent: CHROME_UA });
+    return url;
+  });
+  ipcMain.handle('browser:back', () => {
+    if (!browserView) return false;
+    const wc = browserView.webContents;
+    if (wc.navigationHistory ? wc.navigationHistory.canGoBack() : wc.canGoBack()) {
+      wc.navigationHistory ? wc.navigationHistory.goBack() : wc.goBack();
+    }
+    return true;
+  });
+  ipcMain.handle('browser:forward', () => {
+    if (!browserView) return false;
+    const wc = browserView.webContents;
+    if (wc.navigationHistory ? wc.navigationHistory.canGoForward() : wc.canGoForward()) {
+      wc.navigationHistory ? wc.navigationHistory.goForward() : wc.goForward();
+    }
+    return true;
+  });
+  ipcMain.handle('browser:reload', () => {
+    browserView?.webContents.reload();
+    return true;
+  });
+  ipcMain.handle('browser:getSettings', () => store.getSettings());
+  ipcMain.handle('browser:addBookmark', (_e, payload) => store.addBookmark(payload));
+  ipcMain.handle('browser:removeBookmark', (_e, id) => store.removeBookmark(id));
 }
 
 app.setAppUserModelId('com.cardforgestudio.app');
