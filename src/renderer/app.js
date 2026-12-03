@@ -180,21 +180,32 @@ async function refreshData() {
 
 function renderBatches() {
   els.batchAllBtn.classList.toggle('is-active', state.selectedBatchId === 'all');
+  const canDelete = state.batches.length > 1;
 
   els.batchList.innerHTML = state.batches
     .map((b) => {
       const active = state.selectedBatchId === b.id ? 'is-active' : '';
+      const delBtn = canDelete
+        ? `<button class="batch-edit-btn is-danger" data-delete-batch="${escapeHtml(b.id)}" title="Delete batch">
+            <svg width="13" height="13" viewBox="0 0 20 20" fill="none">
+              <path d="M4.5 6h11M8 6V4.2h4V6m-6.5 0l.7 10h7.6l.7-10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>`
+        : '';
       return `
         <div class="batch-row">
           <button class="batch-item ${active}" data-batch-id="${escapeHtml(b.id)}">
             <span class="batch-label">${escapeHtml(b.name)}</span>
             <span class="batch-count">${b.cardCount}</span>
           </button>
-          <button class="batch-edit-btn" data-edit-batch="${escapeHtml(b.id)}" title="Rename batch">
-            <svg width="13" height="13" viewBox="0 0 20 20" fill="none">
-              <path d="M13.8 3.2l3 3L7.2 15.8 3.5 16.5l.7-3.7 9.6-9.6z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
-            </svg>
-          </button>
+          <div class="batch-row-actions">
+            <button class="batch-edit-btn" data-edit-batch="${escapeHtml(b.id)}" title="Rename batch">
+              <svg width="13" height="13" viewBox="0 0 20 20" fill="none">
+                <path d="M13.8 3.2l3 3L7.2 15.8 3.5 16.5l.7-3.7 9.6-9.6z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+              </svg>
+            </button>
+            ${delBtn}
+          </div>
         </div>
       `;
     })
@@ -402,7 +413,34 @@ els.batchAllBtn.addEventListener('click', () => {
   refreshData();
 });
 
-els.batchList.addEventListener('click', (e) => {
+els.batchList.addEventListener('click', async (e) => {
+  const deleteBtn = e.target.closest('[data-delete-batch]');
+  if (deleteBtn) {
+    const id = deleteBtn.dataset.deleteBatch;
+    const b = state.batches.find((x) => x.id === id);
+    if (!b) return;
+    if (state.batches.length <= 1) {
+      showToast('Cannot delete the only remaining batch');
+      return;
+    }
+    const fallback = state.batches.find((x) => x.id !== id);
+    const msg = b.cardCount > 0
+      ? `Delete batch "${b.name}"?\n\nIts ${b.cardCount} card(s) will be kept and moved to "${fallback?.name || 'another batch'}".`
+      : `Delete empty batch "${b.name}"?`;
+    if (!confirm(msg)) return;
+    try {
+      await api.deleteBatch(id);
+      if (state.selectedBatchId === id) {
+        state.selectedBatchId = 'all';
+      }
+      showToast(`Deleted batch "${b.name}"`);
+      await refreshData();
+    } catch (err) {
+      showToast(err.message || 'Could not delete batch');
+    }
+    return;
+  }
+
   const editBtn = e.target.closest('[data-edit-batch]');
   if (editBtn) {
     const id = editBtn.dataset.editBatch;

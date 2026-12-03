@@ -514,12 +514,55 @@ function createWindow() {
           }
         };
 
+        // Enhance CardConjurer's "Save as Default" Collector button to ALSO persist Artist (e.g. YVOC) & Year
+        function patchCollectorDefaults() {
+          if (typeof window.setDefaultCollector !== 'function' || window.__cfCollectorPatched) return;
+          window.__cfCollectorPatched = true;
+
+          const origSetDefault = window.setDefaultCollector;
+          window.setDefaultCollector = function (...args) {
+            origSetDefault.apply(this, args);
+            try {
+              const saved = JSON.parse(localStorage.getItem('defaultCollector') || '{}');
+              const artistEl = document.querySelector('#info-artist');
+              const yearEl = document.querySelector('#info-year');
+              if (artistEl) saved.artist = artistEl.value;
+              if (yearEl) saved.year = yearEl.value;
+              localStorage.setItem('defaultCollector', JSON.stringify(saved));
+              if (window.defaultCollector && typeof window.defaultCollector === 'object') {
+                window.defaultCollector.artist = saved.artist;
+                window.defaultCollector.year = saved.year;
+              }
+            } catch {}
+          };
+
+          // Restore saved default artist & year on initial load / blank card
+          try {
+            const saved = JSON.parse(localStorage.getItem('defaultCollector') || '{}');
+            const artistEl = document.querySelector('#info-artist');
+            const yearEl = document.querySelector('#info-year');
+            if (saved.artist && artistEl && !artistEl.value) {
+              if (typeof window.artistEdited === 'function') {
+                window.artistEdited(saved.artist);
+              } else {
+                artistEl.value = saved.artist;
+              }
+            }
+            if (saved.year && yearEl) {
+              yearEl.value = saved.year;
+              if (typeof window.bottomInfoEdited === 'function') window.bottomInfoEdited();
+            }
+          } catch {}
+        }
+
         attachCanvasGestures();
-        setTimeout(clearLegacy, 600);
-        setTimeout(clearLegacy, 1800);
+        patchCollectorDefaults();
+        setTimeout(() => { clearLegacy(); patchCollectorDefaults(); }, 600);
+        setTimeout(() => { clearLegacy(); patchCollectorDefaults(); }, 1800);
         const obs = new MutationObserver(() => {
           attachCanvasGestures();
           clearLegacy();
+          patchCollectorDefaults();
         });
         obs.observe(document.documentElement, { childList: true, subtree: true });
       })();
