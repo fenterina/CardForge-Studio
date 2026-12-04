@@ -262,6 +262,18 @@ class LibraryStore {
       cardData = JSON.parse(JSON.stringify(input.cardData));
       if (artFile) {
         cardData.artSource = `local-art://${artFile}`;
+      } else if (typeof cardData.artSource === 'string' && cardData.artSource.startsWith('data:image/')) {
+        const saved = this.saveArtFromDataUrl(cardData.artSource, input.title || cardData?.text?.title?.text || 'art');
+        if (saved) {
+          artFile = saved;
+          cardData.artSource = `local-art://${saved}`;
+        }
+      } else if (typeof cardData.artSource === 'string' && cardData.artSource.includes('/art/')) {
+        const fname = path.basename(cardData.artSource.split('?')[0]);
+        if (fs.existsSync(this.artFilePath(fname))) {
+          artFile = fname;
+          cardData.artSource = `local-art://${fname}`;
+        }
       }
     } else {
       cardData = buildCardData({

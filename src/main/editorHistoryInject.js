@@ -200,11 +200,33 @@
     if (typeof window.loadCard !== 'function') return false;
 
     const hydrated = hydrateValue(targetSnap.data);
+
+    async function sanitizeBlobSource(url) {
+      if (typeof url !== 'string' || !url.startsWith('blob:')) return url;
+      try {
+        const resp = await fetch(url);
+        if (resp.ok) return url;
+      } catch {}
+      return '/img/blank.png';
+    }
+    hydrated.artSource = await sanitizeBlobSource(hydrated.artSource);
+    hydrated.setSymbolSource = await sanitizeBlobSource(hydrated.setSymbolSource);
+    hydrated.watermarkSource = await sanitizeBlobSource(hydrated.watermarkSource);
+
     let payloadStr = JSON.stringify(hydrated);
     let deferredArtSource = null;
 
     const scrollX = window.scrollX;
     const scrollY = window.scrollY;
+
+    if (window.cardContext) {
+      try {
+        window.cardContext.setTransform(1, 0, 0, 1, 0, 0);
+        window.cardContext.globalCompositeOperation = 'source-over';
+        window.cardContext.globalAlpha = 1;
+        window.cardContext.filter = 'none';
+      } catch {}
+    }
 
     try {
       try {
@@ -237,6 +259,7 @@
     // Ensure CardConjurer buffers & canvas finish redrawing cleanly
     const redraw = () => {
       try {
+        if (window.cardContext) window.cardContext.setTransform(1, 0, 0, 1, 0, 0);
         if (typeof window.drawFrames === 'function') window.drawFrames();
         if (typeof window.drawTextBuffer === 'function') window.drawTextBuffer();
         if (typeof window.bottomInfoEdited === 'function') window.bottomInfoEdited();

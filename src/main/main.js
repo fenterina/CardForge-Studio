@@ -421,6 +421,33 @@ async function captureEditorSnapshot(maxThumbWidth = 420) {
   await waitForEditorReady();
   return editorView.webContents.executeJavaScript(`
     (async () => {
+      async function resolveBlobUrl(url, fallbackImg) {
+        if (typeof url !== 'string' || !url.startsWith('blob:')) return url;
+        try {
+          const resp = await fetch(url);
+          if (resp.ok) {
+            const blob = await resp.blob();
+            const dataUrl = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+              reader.onerror = reject;
+              reader.readAsDataURL(blob);
+            });
+            if (dataUrl) return dataUrl;
+          }
+        } catch {}
+        if (fallbackImg && fallbackImg.complete && fallbackImg.naturalWidth > 0 && fallbackImg.naturalHeight > 0) {
+          try {
+            const c = document.createElement('canvas');
+            c.width = fallbackImg.naturalWidth;
+            c.height = fallbackImg.naturalHeight;
+            c.getContext('2d').drawImage(fallbackImg, 0, 0);
+            return c.toDataURL('image/png');
+          } catch {}
+        }
+        return '/img/blank.png';
+      }
+
       const cleanCard = JSON.parse(JSON.stringify(window.card));
       if (Array.isArray(cleanCard.frames)) {
         cleanCard.frames.forEach((f) => {
@@ -429,6 +456,20 @@ async function captureEditorSnapshot(maxThumbWidth = 420) {
         });
       }
 
+      // Persist ephemeral pasted/dropped blob: URLs so artwork survives app restarts
+      if (typeof cleanCard.artSource === 'string' && cleanCard.artSource.startsWith('blob:')) {
+        cleanCard.artSource = await resolveBlobUrl(cleanCard.artSource, window.art);
+      }
+      if (typeof cleanCard.setSymbolSource === 'string' && cleanCard.setSymbolSource.startsWith('blob:')) {
+        cleanCard.setSymbolSource = await resolveBlobUrl(cleanCard.setSymbolSource, window.setSymbol);
+      }
+      if (typeof cleanCard.watermarkSource === 'string' && cleanCard.watermarkSource.startsWith('blob:')) {
+        cleanCard.watermarkSource = await resolveBlobUrl(cleanCard.watermarkSource, window.watermark);
+      }
+
+      if (window.cardContext) {
+        try { window.cardContext.setTransform(1, 0, 0, 1, 0, 0); } catch {}
+      }
       if (typeof window.drawCard === 'function') {
         try { window.drawCard(); } catch {}
       }
@@ -494,16 +535,72 @@ async function openCardInEditor(cardId) {
 
     await editorView.webContents.executeJavaScript(`
       (async () => {
+        if (typeof window.__cfInstallCanvasSafety === 'function') {
+          window.__cfInstallCanvasSafety();
+        }
+        const loadSeq = (window.__cfLoadSeq = (window.__cfLoadSeq || 0) + 1);
         if (window.__cfHistory) window.__cfHistory.setPaused(true);
         try {
           document.querySelectorAll('input[type="file"]').forEach((el) => {
             try { el.value = ''; } catch {}
           });
-          const key = '__cardforge_active__';
-          localStorage.setItem(key, ${JSON.stringify(payloadJson)});
-          await window.loadCard(key);
-          setTimeout(() => {
+
+          const payload = JSON.parse(${JSON.stringify(payloadJson)});
+
+          // Sanitize expired blob: URLs in-memory only (saved card JSON on disk is never modified)
+          async function sanitizeBlobSource(url) {
+            if (typeof url !== 'string' || !url.startsWith('blob:')) return url;
             try {
+              const resp = await fetch(url);
+              if (resp.ok) return url;
+            } catch {}
+            return '/img/blank.png';
+          }
+          payload.artSource = await sanitizeBlobSource(payload.artSource);
+          payload.setSymbolSource = await sanitizeBlobSource(payload.setSymbolSource);
+          payload.watermarkSource = await sanitizeBlobSource(payload.watermarkSource);
+
+          if (window.cardContext) {
+            try {
+              window.cardContext.setTransform(1, 0, 0, 1, 0, 0);
+              window.cardContext.globalCompositeOperation = 'source-over';
+              window.cardContext.globalAlpha = 1;
+              window.cardContext.filter = 'none';
+            } catch {}
+          }
+          if (window.previewContext) {
+            try { window.previewContext.setTransform(1, 0, 0, 1, 0, 0); } catch {}
+          }
+
+          const key = '__cardforge_active__';
+          let deferredArtSource = null;
+          try {
+            try {
+              localStorage.setItem(key, JSON.stringify(payload));
+            } catch {
+              if (typeof payload.artSource === 'string' && payload.artSource.length > 100000) {
+                deferredArtSource = payload.artSource;
+                localStorage.setItem(key, JSON.stringify({ ...payload, artSource: '/img/blank.png' }));
+              } else {
+                throw new Error('Card data exceeded browser localStorage quota');
+              }
+            }
+            await window.loadCard(key);
+          } finally {
+            try { localStorage.removeItem(key); } catch {}
+          }
+
+          if (deferredArtSource && window.card) {
+            window.card.artSource = deferredArtSource;
+            if (window.art && typeof window.art === 'object') {
+              window.art.src = deferredArtSource;
+            }
+          }
+
+          setTimeout(() => {
+            if (window.__cfLoadSeq !== loadSeq) return;
+            try {
+              if (window.cardContext) window.cardContext.setTransform(1, 0, 0, 1, 0, 0);
               if (typeof window.drawFrames === 'function') window.drawFrames();
               if (typeof window.drawTextBuffer === 'function') window.drawTextBuffer();
               if (typeof window.bottomInfoEdited === 'function') window.bottomInfoEdited();
@@ -823,15 +920,66 @@ function createWindow() {
           }, true);
         }
 
+        // Guard Canvas 2D drawImage & CardConjurer's drawCard() against broken-image InvalidStateError
+        // that otherwise skips cardContext.restore() and leaks cumulative ctx.translate() offsets across edits.
+        function patchCanvasSafety() {
+          if (typeof CanvasRenderingContext2D !== 'undefined' && !CanvasRenderingContext2D.prototype.__cfSafeDrawImage) {
+            const origDrawImage = CanvasRenderingContext2D.prototype.drawImage;
+            CanvasRenderingContext2D.prototype.drawImage = function () {
+              try {
+                return origDrawImage.apply(this, arguments);
+              } catch (err) {
+                if (err && err.name === 'InvalidStateError') {
+                  return;
+                }
+                throw err;
+              }
+            };
+            CanvasRenderingContext2D.prototype.__cfSafeDrawImage = true;
+          }
+
+          if (typeof window.drawCard === 'function' && !window.drawCard.__cfSafeWrapped) {
+            const origDrawCard = window.drawCard;
+            const safeDrawCard = function (...args) {
+              const ctx = window.cardContext;
+              const pctx = window.previewContext;
+              if (ctx) {
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.globalCompositeOperation = 'source-over';
+                ctx.globalAlpha = 1;
+                ctx.filter = 'none';
+              }
+              if (pctx && !(window.card && window.card.landscape)) {
+                pctx.setTransform(1, 0, 0, 1, 0, 0);
+              }
+              try {
+                return origDrawCard.apply(this, args);
+              } finally {
+                if (ctx) {
+                  ctx.setTransform(1, 0, 0, 1, 0, 0);
+                  ctx.globalCompositeOperation = 'source-over';
+                  ctx.globalAlpha = 1;
+                  ctx.filter = 'none';
+                }
+              }
+            };
+            safeDrawCard.__cfSafeWrapped = true;
+            window.drawCard = safeDrawCard;
+          }
+        }
+        window.__cfInstallCanvasSafety = patchCanvasSafety;
+
         attachCanvasGestures();
         patchCollectorDefaults();
         patchFileInputs();
-        setTimeout(() => { clearLegacy(); patchCollectorDefaults(); }, 600);
-        setTimeout(() => { clearLegacy(); patchCollectorDefaults(); }, 1800);
+        patchCanvasSafety();
+        setTimeout(() => { clearLegacy(); patchCollectorDefaults(); patchCanvasSafety(); }, 600);
+        setTimeout(() => { clearLegacy(); patchCollectorDefaults(); patchCanvasSafety(); }, 1800);
         const obs = new MutationObserver(() => {
           attachCanvasGestures();
           clearLegacy();
           patchCollectorDefaults();
+          patchCanvasSafety();
         });
         obs.observe(document.documentElement, { childList: true, subtree: true });
       })();
