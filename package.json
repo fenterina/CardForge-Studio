@@ -48,6 +48,7 @@
       "artifactName": "${productName}-${version}-win-portable.${ext}"
     },
     "nsis": {
+      "artifactName": "CardForge-Studio-Setup-${arch}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,

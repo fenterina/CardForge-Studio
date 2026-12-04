@@ -1,20 +1,20 @@
 # CardForge Studio
 
-A standalone Windows desktop app for creating, organizing, and editing custom trading cards in batches — with a visual Canva-style library, a live CardConjurer editor, and an embedded **Sheets / Web** tab for your order spreadsheets.
+A Windows desktop app for creating custom trading cards in CardConjurer, organizing orders into batches, and exporting finished cards as PNG, JPEG, or WebP images.
 
 ---
 
-## Download & Install (Windows — No Coding Required)
+## Install on Windows (x64)
 
-You do **not** need Node.js, Git, or any programming tools to use CardForge Studio.
+[Download the Windows setup installer](https://github.com/fenterina/CardForge-Studio/releases/latest/download/CardForge-Studio-Setup-x64.exe)
 
-1. Go to the **[Latest Release page](https://github.com/fenterina/CardForge-Studio/releases/latest)**.
-2. Under **Assets**, download the Windows portable `.exe`.
-3. Double-click the downloaded `.exe` file to open **CardForge Studio**.
-   - *Windows SmartScreen note:* Because this is a free, unsigned indie app, Windows may show a *"Windows protected your PC"* popup the first time you open it. Click **More info** -> **Run anyway**.
-4. *(Optional)* Right-click the **CardForge Studio** icon on your taskbar and click **Pin to taskbar** for 1-click access anytime.
+1. If CardForge Studio is already open, save any card you’re editing with **Save to Batch**, then close the app.
+2. Double-click `CardForge-Studio-Setup-x64.exe` and follow the setup wizard. The installer includes everything needed to run the app. Windows may show a SmartScreen prompt because this early build is unsigned.
+3. Open **Start → CardForge Studio**. If your taskbar still opens an older portable copy, unpin that shortcut and pin the app you just installed.
 
-Your batches, saved cards, artwork, and pinned Google Sheets links are automatically saved on your PC (`%AppData%\CardForge Studio\library`) so you never lose your work between updates.
+**Upgrading from the early portable build?** Setup uses the same local library at `%APPDATA%\CardForge Studio\library` by default. Your existing batches, cards, and artwork appear when you open the installed app.
+
+**Prefer the portable edition?** Under **Assets**, download the file ending in `-win-portable.exe` and double-click it to launch. [View release downloads](https://github.com/fenterina/CardForge-Studio/releases/latest)
 
 ---
 
@@ -24,7 +24,7 @@ Your batches, saved cards, artwork, and pinned Google Sheets links are automatic
 - Click **Select** beside the sort menu to work with multiple cards. Click cards individually or use **Select all** in the floating bottom bar to select every card in the current filtered view. Use the bar to download full-resolution PNG, JPEG, or WebP files, or to delete the selection after confirmation. **Done** exits selection mode. Image downloads use the online CardConjurer engine.
 - **Batches & Library Tab:** Organize card orders into batches, sort by **oldest or newest created/saved date**, search & filter by frame style or status (`Draft`, `Review`, `Ready`, `Exported`), duplicate previous cards as templates, and import/export `.cardconjurer` files.
 - **Card Editor Tab (Full CardConjurer Engine):** Click any card in a batch to open and tweak it live — with direct **scroll-wheel zoom**, **click-and-drag art panning**, **double-click auto-fit**, **Save to Batch (`Ctrl+S`)**, and full high-res **Export PNG**.
-- **Browser Tab:** Built-in general browser right next to the Card Editor for searching Google, opening **Canva** reference libraries, **Scryfall**, or shared **Google Sheets** links. Paste any URL or search query, click **`+ Pin Link`** to save 1-click bookmarks, or use the external-browser button to open pages that require Google Sign-In in your system browser.
+- The **Browser** tab lets you open Canva references, Scryfall, and shared Google Sheets alongside the editor. Press **Ctrl+T** to open another tab, or use **Open current tab in system browser** for pages that need an external sign-in.
 - **Local Automation API:** Built-in local API (`http://127.0.0.1:47821`) so scripts and AI assistants can create batches, push ready-to-edit cards with artwork, and open cards directly in the editor.
 
 ---
@@ -40,11 +40,12 @@ npm install
 npm start
 ```
 
-To package a standalone Windows portable `.exe` into `dist/`:
+To build Windows downloads locally, run one of these commands from the project folder. The executables are written to `dist/`.
 
-```bash
-npm run build
-```
+| Command | Output |
+| --- | --- |
+| `npm run build` | Portable executable |
+| `npm run build:installer -- --x64` | Windows x64 setup installer and portable executable |
 
 ### Local REST API (`http://127.0.0.1:47821`)
 
