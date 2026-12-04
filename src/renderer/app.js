@@ -10,6 +10,7 @@ const state = {
   batches: [],
   cards: [],
   selectedCards: new Set(),
+  selectionMode: false,
   selectionBusy: false,
   selectionProgress: '',
   browserTabs: [],
@@ -67,9 +68,9 @@ const els = {
   filterStatus: document.getElementById('filter-status'),
   sortCards: document.getElementById('sort-cards'),
   selectionBar: document.getElementById('selection-bar'),
+  selectCards: document.getElementById('btn-select-cards'),
   selectAll: document.getElementById('select-all-cards'),
   selectionCount: document.getElementById('selection-count'),
-  selectionActions: document.getElementById('selection-actions'),
   downloadFormat: document.getElementById('download-format'),
   downloadSelected: document.getElementById('btn-download-selected'),
   deleteSelected: document.getElementById('btn-delete-selected'),
@@ -188,6 +189,7 @@ async function refreshData() {
   const version = ++refreshVersion;
   if (displayedBatchId !== state.selectedBatchId) {
     state.selectedCards.clear();
+    if (!state.selectionBusy) state.selectionMode = false;
     displayedBatchId = state.selectedBatchId;
   }
   refreshing = true;
@@ -252,7 +254,7 @@ function renderBatches() {
 
   if (state.selectedBatchId === 'all') {
     els.currentBatchTitle.textContent = 'All Works';
-    els.currentBatchDesc.textContent = 'Click any card to open and edit it live in the Card Editor.';
+    els.currentBatchDesc.textContent = 'Cards from all batches';
   } else {
     const b = state.batches.find((x) => x.id === state.selectedBatchId);
     els.currentBatchTitle.textContent = b ? b.name : 'Batch';
@@ -334,19 +336,31 @@ function renderEditorHistory(history) {
 function renderSelection() {
   const count = state.selectedCards.size;
   const busy = refreshing || state.selectionBusy;
-  els.selectionBar.hidden = !state.cards.length && !state.selectionBusy;
-  els.selectionActions.hidden = !count;
-  els.selectionCount.textContent = state.selectionProgress || (count ? `${count} selected` : '');
-  els.selectAll.checked = count > 0 && count === state.cards.length;
-  els.selectAll.indeterminate = count > 0 && count < state.cards.length;
+  const selecting = state.selectionMode;
+  els.viewLibrary.classList.toggle('is-selecting', selecting);
+  els.selectCards.textContent = selecting ? 'Done' : 'Select';
+  els.selectCards.setAttribute('aria-expanded', String(selecting));
+  els.selectCards.disabled = state.selectionBusy || (!selecting && (refreshing || !state.cards.length));
+  els.selectionBar.hidden = !selecting;
+  els.selectionCount.textContent = state.selectionProgress || `${count} selected`;
+  els.selectAll.textContent = count && count === state.cards.length ? 'Deselect all' : 'Select all';
   els.selectAll.disabled = busy || !state.cards.length;
   for (const control of [els.downloadSelected, els.deleteSelected, els.downloadFormat]) {
     control.disabled = busy || !count;
   }
-  for (const checkbox of els.cardsGrid.querySelectorAll('.card-checkbox')) {
-    checkbox.checked = state.selectedCards.has(checkbox.dataset.cardId);
+  for (const tile of els.cardsGrid.children) {
+    const checkbox = tile.querySelector('.card-checkbox');
+    checkbox.checked = state.selectedCards.has(tile.dataset.cardId);
     checkbox.disabled = busy;
+    tile.querySelector('.card-thumb-btn').inert = selecting;
+    tile.querySelector('.card-meta').inert = selecting;
   }
+}
+
+function toggleSelectionMode() {
+  state.selectionMode = !state.selectionMode;
+  state.selectedCards.clear();
+  renderSelection();
 }
 
 function renderCards() {
@@ -379,6 +393,9 @@ function renderCards() {
 
       return `
         <article class="card-tile" data-card-id="${escapeHtml(card.id)}">
+          <label class="card-pick">
+            <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${escapeHtml(card.title)}" />
+          </label>
           <button class="card-thumb-btn" data-action="open" data-card-id="${escapeHtml(card.id)}" title="Open in Card Editor">
             ${thumbHtml}
             <div class="thumb-hover-cta">
@@ -388,7 +405,6 @@ function renderCards() {
 
           <div class="card-meta">
             <div class="card-title-row">
-              <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${escapeHtml(card.title)}" title="Select card" />
               <h3 class="card-title" title="${escapeHtml(card.title)}">${escapeHtml(card.title)}</h3>
               <span class="style-tag">${styleLabel(card.style)}</span>
             </div>
@@ -683,13 +699,16 @@ els.sortCards.addEventListener('change', () => {
   refreshData();
 });
 
-els.selectAll.addEventListener('change', () => {
-  state.selectedCards = new Set(els.selectAll.checked ? state.cards.map((card) => card.id) : []);
+els.selectCards.addEventListener('click', toggleSelectionMode);
+
+els.selectAll.addEventListener('click', () => {
+  const allSelected = state.selectedCards.size === state.cards.length;
+  state.selectedCards = new Set(allSelected ? [] : state.cards.map((card) => card.id));
   renderSelection();
 });
 
 els.cardsGrid.addEventListener('change', (e) => {
-  if (!e.target.matches('.card-checkbox')) return;
+  if (!state.selectionMode || !e.target.matches('.card-checkbox')) return;
   const id = e.target.dataset.cardId;
   if (e.target.checked) state.selectedCards.add(id);
   else state.selectedCards.delete(id);
@@ -713,6 +732,8 @@ async function runSelectionAction(action) {
     if (action === 'delete') {
       await api.deleteCards(ids, state.selectedBatchId);
       showToast(`Deleted ${cardsLabel}`);
+      state.selectedCards.clear();
+      state.selectionMode = false;
     } else {
       const result = await api.downloadCardImages(ids, els.downloadFormat.value);
       if (result.canceled) return;
@@ -721,6 +742,7 @@ async function runSelectionAction(action) {
         showToast(`Downloaded ${result.savedIds.length} of ${ids.length} cards. ${result.failedCount} failed.`, 6000);
       } else {
         showToast(`Downloaded ${cardsLabel} to ${result.directory}`, 5000);
+        state.selectionMode = false;
       }
     }
   } catch (err) {
@@ -737,6 +759,7 @@ els.downloadSelected.addEventListener('click', () => runSelectionAction('downloa
 els.deleteSelected.addEventListener('click', () => runSelectionAction('delete'));
 
 els.cardsGrid.addEventListener('click', async (e) => {
+  if (state.selectionMode) return;
   const btn = e.target.closest('[data-action]');
   if (!btn || btn.tagName === 'SELECT') return;
   const { action, cardId } = btn.dataset;
@@ -962,6 +985,11 @@ window.addEventListener(
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (state.view === 'library' && state.selectionMode && !state.selectionBusy && !state.modalOpenCount && !state.openBatchMenuId) {
+      toggleSelectionMode();
+      els.selectCards.focus();
+      return;
+    }
     closeBatchMenu();
     for (const id of ['modal-new-card', 'modal-batch', 'modal-api']) {
       closeModal(id);

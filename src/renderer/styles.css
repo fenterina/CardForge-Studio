@@ -730,6 +730,7 @@ textarea:focus-visible {
   border-top-left-radius: var(--radius-md);
   padding: 20px 26px 36px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   min-width: 0;
 }
 
@@ -762,6 +763,26 @@ textarea:focus-visible {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.library-toolbar > .toolbar-controls { margin-inline-start: auto; }
+
+.sort-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#btn-select-cards {
+  min-width: 64px;
+  height: 32px;
+  border-radius: 999px;
+}
+
+#btn-select-cards[aria-expanded="true"] {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
 }
 
 .search-box {
@@ -805,35 +826,88 @@ textarea:focus-visible {
 }
 
 /* ---- Smooth Canva-Style Card Grid ---- */
-.selection-bar, .select-all {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .selection-bar {
-  min-height: 34px;
+  position: absolute;
+  inset-inline: var(--sidebar-w) 0;
+  bottom: 18px;
+  z-index: 10;
+  width: max-content;
+  max-width: calc(100% - var(--sidebar-w) - 24px);
+  margin-inline: auto;
+  display: flex;
   flex-wrap: wrap;
-  column-gap: 16px;
-  margin-bottom: 14px;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 24px;
+  background: rgba(25, 30, 42, .94);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 6px 26px rgba(0, 0, 0, .45);
 }
 
-.select-all, .card-checkbox {
+.selection-bar .btn, .selection-bar .select-input {
+  height: 32px;
+  padding-inline: 12px;
+  border-radius: 16px;
+}
+
+#select-all-cards, #btn-delete-selected { border-color: transparent; }
+#select-all-cards { color: var(--accent-text); }
+#btn-delete-selected { color: var(--danger); }
+#selection-count {
+  padding-inline: 8px 14px;
+  border-inline-end: 1px solid var(--border-strong);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.is-selecting .library-main { padding-bottom: 90px; }
+.is-selecting .tile-actions, .is-selecting .placeholder-mid { visibility: hidden; }
+.is-selecting .status-select { appearance: none; }
+.is-selecting .card-tile:hover { transform: none; }
+.card-pick { display: none; }
+
+.is-selecting .card-pick {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   cursor: pointer;
 }
 
-.select-all input, .card-checkbox {
-  width: 17px;
-  height: 17px;
+.card-checkbox {
+  appearance: none;
+  position: absolute;
+  right: 11px;
+  bottom: 10px;
+  display: grid;
+  place-items: center;
   margin: 0;
-  flex: none;
-  accent-color: var(--accent);
+  width: 23px;
+  height: 23px;
+  border: 2px solid var(--text-secondary);
+  border-radius: 50%;
+  background: var(--bg-input);
+  cursor: pointer;
 }
 
-#selection-count { color: var(--text-secondary); }
-#btn-delete-selected { color: var(--danger); }
+.card-checkbox:checked {
+  background: var(--accent);
+  border-color: var(--accent-hover);
+}
 
-.card-tile:has(.card-checkbox:checked) {
+.card-checkbox:checked::after {
+  content: "";
+  width: 6px;
+  height: 10px;
+  border: solid white;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.is-selecting .card-tile:has(.card-checkbox:checked) {
   border-color: var(--accent-hover);
   box-shadow: 0 0 0 1px var(--accent-hover);
 }
@@ -845,6 +919,7 @@ textarea:focus-visible {
 }
 
 .card-tile {
+  position: relative;
   display: flex;
   flex-direction: column;
   background: var(--bg-surface);
@@ -1474,6 +1549,7 @@ textarea:focus-visible {
 }
 
 /* ---- Toast ---- */
+body:has(#view-library.is-selecting:not([hidden])) .toast { bottom: 82px; }
 .toast {
   position: fixed;
   right: 18px;
