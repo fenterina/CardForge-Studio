@@ -496,6 +496,9 @@ async function openCardInEditor(cardId) {
       (async () => {
         if (window.__cfHistory) window.__cfHistory.setPaused(true);
         try {
+          document.querySelectorAll('input[type="file"]').forEach((el) => {
+            try { el.value = ''; } catch {}
+          });
           const key = '__cardforge_active__';
           localStorage.setItem(key, ${JSON.stringify(payloadJson)});
           await window.loadCard(key);
@@ -808,8 +811,21 @@ function createWindow() {
           } catch {}
         }
 
+        // Reset file inputs on click so re-selecting the exact same file always triggers upload
+        function patchFileInputs() {
+          if (window.__cfFileInputFixInstalled) return;
+          window.__cfFileInputFixInstalled = true;
+          document.addEventListener('click', (e) => {
+            const input = e.target && e.target.closest ? e.target.closest('input[type="file"]') : null;
+            if (input) {
+              try { input.value = ''; } catch {}
+            }
+          }, true);
+        }
+
         attachCanvasGestures();
         patchCollectorDefaults();
+        patchFileInputs();
         setTimeout(() => { clearLegacy(); patchCollectorDefaults(); }, 600);
         setTimeout(() => { clearLegacy(); patchCollectorDefaults(); }, 1800);
         const obs = new MutationObserver(() => {
@@ -1155,7 +1171,7 @@ function registerIpc() {
   });
 }
 
-app.setAppUserModelId('com.cardforgestudio.studio');
+app.setAppUserModelId('com.cardforgestudio.app');
 
 app.whenReady().then(async () => {
   const libraryDir = resolveLibraryDir();
