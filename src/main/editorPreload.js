@@ -40,3 +40,18 @@ window.addEventListener(
   },
   { capture: true }
 );
+
+// Relay sanitized undo/redo history state from the injected CardConjurer history controller
+window.addEventListener('message', (e) => {
+  if (e.source !== window || !e.data || e.data.source !== 'cf-history' || e.data.type !== 'state') {
+    return;
+  }
+  ipcRenderer.send('editor:historyState', {
+    canUndo: Boolean(e.data.canUndo),
+    canRedo: Boolean(e.data.canRedo),
+    undoCount: Math.max(0, Number(e.data.undoCount) || 0),
+    redoCount: Math.max(0, Number(e.data.redoCount) || 0),
+    action: e.data.action === 'undo' || e.data.action === 'redo' ? e.data.action : null,
+    source: e.data.source === 'keyboard' || e.data.source === 'toolbar' ? e.data.source : null,
+  });
+});

@@ -31,6 +31,8 @@ const els = {
   activeCardPill: document.getElementById('active-card-pill'),
   libraryActions: document.getElementById('library-actions'),
   editorActions: document.getElementById('editor-actions'),
+  btnEditorUndo: document.getElementById('btn-editor-undo'),
+  btnEditorRedo: document.getElementById('btn-editor-redo'),
   batchMenu: document.getElementById('batch-menu'),
   btnWinMin: document.getElementById('btn-win-min'),
   btnWinMax: document.getElementById('btn-win-max'),
@@ -277,6 +279,22 @@ function openBatchMenu(batchId, anchorRect) {
 
 function renderEditorZoom(percent) {
   state.editorZoomPercent = Math.round(Number(percent) || 100);
+}
+
+function renderEditorHistory(history) {
+  const canUndo = Boolean(history?.canUndo);
+  const canRedo = Boolean(history?.canRedo);
+  const undoCount = Number(history?.undoCount) || 0;
+  const redoCount = Number(history?.redoCount) || 0;
+
+  if (els.btnEditorUndo) {
+    els.btnEditorUndo.disabled = !canUndo;
+    els.btnEditorUndo.title = undoCount > 0 ? `Undo (Ctrl+Z) — ${undoCount} step${undoCount === 1 ? '' : 's'}` : 'Undo (Ctrl+Z)';
+  }
+  if (els.btnEditorRedo) {
+    els.btnEditorRedo.disabled = !canRedo;
+    els.btnEditorRedo.title = redoCount > 0 ? `Redo (Ctrl+Y) — ${redoCount} step${redoCount === 1 ? '' : 's'}` : 'Redo (Ctrl+Y)';
+  }
 }
 
 function renderCards() {
@@ -723,6 +741,27 @@ document.getElementById('btn-editor-export-png').addEventListener('click', async
   }
 });
 
+async function triggerEditorUndo() {
+  try {
+    const res = await api.undoEditor();
+    if (res) renderEditorHistory(res);
+  } catch (err) {
+    showToast(`Undo failed: ${err.message}`);
+  }
+}
+
+async function triggerEditorRedo() {
+  try {
+    const res = await api.redoEditor();
+    if (res) renderEditorHistory(res);
+  } catch (err) {
+    showToast(`Redo failed: ${err.message}`);
+  }
+}
+
+els.btnEditorUndo?.addEventListener('click', triggerEditorUndo);
+els.btnEditorRedo?.addEventListener('click', triggerEditorRedo);
+
 document.getElementById('btn-editor-fit-art').addEventListener('click', () => api.fitEditorArt());
 document.getElementById('btn-editor-reload').addEventListener('click', () => api.reloadEditor());
 document.getElementById('btn-editor-blank').addEventListener('click', () => api.resetEditorBlank());
@@ -831,10 +870,17 @@ document.addEventListener('keydown', (e) => {
     api.browserCloseTab(state.activeBrowserTabId).then(applyBrowserState);
     return;
   }
-  if ((e.ctrlKey || e.metaKey) && state.view === 'editor') {
-    if (e.key.toLowerCase() === 's') {
+  if ((e.ctrlKey || e.metaKey) && state.view === 'editor' && state.modalOpenCount === 0) {
+    const key = e.key.toLowerCase();
+    if (key === 's') {
       e.preventDefault();
       document.getElementById('btn-editor-save').click();
+    } else if (key === 'z' && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      triggerEditorUndo();
+    } else if ((key === 'y' || (key === 'z' && e.shiftKey)) && !e.altKey) {
+      e.preventDefault();
+      triggerEditorRedo();
     } else if (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd') {
       e.preventDefault();
       api.stepEditorZoom(1);
@@ -883,6 +929,10 @@ api.onEditorSaveShortcut(() => {
   }
 });
 
+api.onEditorHistoryState((history) => {
+  renderEditorHistory(history);
+});
+
 // Custom window controls
 function syncWindowMaxIcon(isMax) {
   if (els.iconWinMax) els.iconWinMax.hidden = Boolean(isMax);
@@ -904,12 +954,14 @@ api.onWindowMaximizedChanged(syncWindowMaxIcon);
 // Bootstrap
 (async () => {
   state.appInfo = await api.getAppInfo();
-  const [zoom, isMax] = await Promise.all([
+  const [zoom, isMax, history] = await Promise.all([
     api.getEditorZoom(),
     api.isWindowMaximized(),
+    api.getEditorHistoryState(),
     refreshData(),
     refreshBrowserState(),
   ]);
   if (zoom) renderEditorZoom(zoom.percent);
+  if (history) renderEditorHistory(history);
   syncWindowMaxIcon(isMax);
 })();

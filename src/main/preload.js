@@ -44,6 +44,9 @@ contextBridge.exposeInMainWorld('cardForge', {
   reloadEditor: () => ipcRenderer.invoke('editor:reload'),
   resetEditorBlank: () => ipcRenderer.invoke('editor:resetBlank'),
   fitEditorArt: () => ipcRenderer.invoke('editor:fitArt'),
+  undoEditor: () => ipcRenderer.invoke('editor:undo'),
+  redoEditor: () => ipcRenderer.invoke('editor:redo'),
+  getEditorHistoryState: () => ipcRenderer.invoke('editor:getHistoryState'),
   getEditorZoom: () => ipcRenderer.invoke('editor:getZoom'),
   setEditorZoom: (factor) => ipcRenderer.invoke('editor:setZoom', factor),
   stepEditorZoom: (direction) => ipcRenderer.invoke('editor:zoomStep', direction),
@@ -89,5 +92,10 @@ contextBridge.exposeInMainWorld('cardForge', {
     const listener = () => cb();
     ipcRenderer.on('editor:saveShortcut', listener);
     return () => ipcRenderer.removeListener('editor:saveShortcut', listener);
+  },
+  onEditorHistoryState: (cb) => {
+    const listener = (_evt, payload) => cb(payload);
+    ipcRenderer.on('editor:historyState', listener);
+    return () => ipcRenderer.removeListener('editor:historyState', listener);
   },
 });

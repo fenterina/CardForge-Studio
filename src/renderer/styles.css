@@ -361,15 +361,29 @@ textarea:focus-visible {
   color: var(--text-secondary);
 }
 
-.btn-ghost:hover {
+.btn-ghost:hover:not(:disabled) {
   background: var(--bg-surface);
   border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
+.btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
 .btn-icon {
   width: 26px;
   padding: 0;
+}
+
+.history-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-right: 4px;
+  margin-right: 2px;
+  border-right: 1px solid var(--border-subtle);
 }
 
 .btn-mini {

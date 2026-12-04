@@ -13,6 +13,7 @@ const DEFAULT_NEW_TAB_URL = 'https://www.google.com/';
 const MIN_EDITOR_ZOOM = 0.35;
 const MAX_EDITOR_ZOOM = 2.0;
 const EDITOR_ZOOM_STEP = 0.05;
+const EDITOR_HISTORY_SCRIPT = fs.readFileSync(path.join(__dirname, 'editorHistoryInject.js'), 'utf8');
 
 let mainWindow = null;
 let editorView = null;
@@ -24,6 +25,19 @@ let browserVisible = false;
 let editorReady = false;
 let activeCardId = null;
 let editorZoomFactor = 1.0;
+let editorHistoryState = { canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 };
+
+function broadcastEditorHistoryState(nextState = editorHistoryState) {
+  editorHistoryState = {
+    canUndo: Boolean(nextState.canUndo),
+    canRedo: Boolean(nextState.canRedo),
+    undoCount: Math.max(0, Number(nextState.undoCount) || 0),
+    redoCount: Math.max(0, Number(nextState.redoCount) || 0),
+    action: nextState.action || null,
+    source: nextState.source || null,
+  };
+  mainWindow?.webContents.send('editor:historyState', editorHistoryState);
+}
 
 // Persistent Edge-style multi-tab browser state
 let browserTabs = []; // [{ id, title, url, favicon }]
@@ -480,20 +494,31 @@ async function openCardInEditor(cardId) {
 
     await editorView.webContents.executeJavaScript(`
       (async () => {
-        const key = '__cardforge_active__';
-        localStorage.setItem(key, ${JSON.stringify(payloadJson)});
-        await window.loadCard(key);
-        setTimeout(() => {
-          try {
-            if (typeof window.drawFrames === 'function') window.drawFrames();
-            if (typeof window.drawTextBuffer === 'function') window.drawTextBuffer();
-            if (typeof window.bottomInfoEdited === 'function') window.bottomInfoEdited();
-            if (typeof window.drawCard === 'function') window.drawCard();
-          } catch {}
-        }, 400);
+        if (window.__cfHistory) window.__cfHistory.setPaused(true);
+        try {
+          const key = '__cardforge_active__';
+          localStorage.setItem(key, ${JSON.stringify(payloadJson)});
+          await window.loadCard(key);
+          setTimeout(() => {
+            try {
+              if (typeof window.drawFrames === 'function') window.drawFrames();
+              if (typeof window.drawTextBuffer === 'function') window.drawTextBuffer();
+              if (typeof window.bottomInfoEdited === 'function') window.bottomInfoEdited();
+              if (typeof window.drawCard === 'function') window.drawCard();
+            } catch {}
+            if (window.__cfHistory) {
+              window.__cfHistory.setPaused(false);
+              window.__cfHistory.resetBaseline();
+            }
+          }, 420);
+        } catch (err) {
+          if (window.__cfHistory) window.__cfHistory.setPaused(false);
+          throw err;
+        }
         return true;
       })()
     `);
+    broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
 
     mainWindow?.webContents.send('editor:status', { state: 'ready', message: `Editing "${card.title}"` });
 
@@ -724,6 +749,7 @@ function createWindow() {
               if (preserve) preserve.checked = false;
               window.autoFitArt();
               if (preserve) preserve.checked = wasChecked;
+              if (window.__cfHistory) window.__cfHistory.captureNow();
             }
           });
 
@@ -794,6 +820,9 @@ function createWindow() {
         obs.observe(document.documentElement, { childList: true, subtree: true });
       })();
     `).catch(() => {});
+
+    broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
+    editorView.webContents.executeJavaScript(EDITOR_HISTORY_SCRIPT).catch(() => {});
 
     mainWindow?.webContents.send('editor:status', { state: 'ready', message: 'CardConjurer engine ready' });
   });
@@ -993,12 +1022,14 @@ function registerIpc() {
   });
 
   ipcMain.handle('editor:reload', () => {
+    broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
     editorView?.webContents.reload();
     return true;
   });
 
   ipcMain.handle('editor:resetBlank', () => {
     activeCardId = null;
+    broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
     editorView?.webContents.loadURL(CARDCONJURER_URL);
     mainWindow?.webContents.send('editor:cardChanged', { cardId: null, title: 'New Unsaved Card' });
     return true;
@@ -1014,10 +1045,41 @@ function registerIpc() {
           if (preserve) preserve.checked = false;
           window.autoFitArt();
           if (preserve) preserve.checked = wasChecked;
+          if (window.__cfHistory) window.__cfHistory.captureNow();
         }
       })()
     `);
     return true;
+  });
+
+  // Card Editor Undo / Redo History
+  ipcMain.on('editor:historyState', (_e, payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    broadcastEditorHistoryState(payload);
+  });
+
+  ipcMain.handle('editor:getHistoryState', () => editorHistoryState);
+
+  ipcMain.handle('editor:undo', async () => {
+    await waitForEditorReady();
+    const res = await editorView.webContents.executeJavaScript(
+      `window.__cfHistory ? window.__cfHistory.undo() : { ok: false, canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 }`
+    );
+    if (res && typeof res === 'object') {
+      broadcastEditorHistoryState({ ...res, action: res.ok ? 'undo' : null, source: 'toolbar' });
+    }
+    return res;
+  });
+
+  ipcMain.handle('editor:redo', async () => {
+    await waitForEditorReady();
+    const res = await editorView.webContents.executeJavaScript(
+      `window.__cfHistory ? window.__cfHistory.redo() : { ok: false, canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 }`
+    );
+    if (res && typeof res === 'object') {
+      broadcastEditorHistoryState({ ...res, action: res.ok ? 'redo' : null, source: 'toolbar' });
+    }
+    return res;
   });
 
   // Card Editor Page Zoom (Ctrl + Scroll Wheel, +/- buttons, Reset)
