@@ -10,6 +10,23 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="icon-card-details" viewBox="0 0 24 24">
+        <path d="m14.5 5.5 4 4M4 20l4.7-1 11-11a2.8 2.8 0 0 0-4-4l-11 11L4 20Z"/>
+      </symbol>
+      <symbol id="icon-card-duplicate" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="12" height="13" rx="2"/>
+        <path d="M15 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>
+      </symbol>
+      <symbol id="icon-card-export" viewBox="0 0 24 24">
+        <path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>
+      </symbol>
+      <symbol id="icon-card-delete" viewBox="0 0 24 24">
+        <path d="M3 6.5h18M9 6.5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2.5M5.5 6.5l.8 13A1.7 1.7 0 0 0 8 21h8a1.7 1.7 0 0 0 1.7-1.5l.8-13M10 10v7m4-7v7"/>
+      </symbol>
+    </defs>
+  </svg>
   <header class="topbar">
     <div class="topbar-left">
       <div class="brand">
@@ -231,7 +248,7 @@
           Download
         </button>
         <button id="btn-delete-selected" class="btn btn-ghost" type="button">
-          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2m-6.5 0 .7 10h7.6l.7-10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-delete"/></svg>
           Delete
         </button>
       </div>
@@ -397,6 +414,33 @@
     </div>
   </div>
 
+  <dialog id="card-details-dialog" class="modal-dialog modal-sm" aria-labelledby="card-details-heading">
+    <div class="modal-header">
+      <h2 id="card-details-heading">Edit card details</h2>
+      <button class="btn-close" type="button" data-close-details aria-label="Close">×</button>
+    </div>
+    <form id="form-card-details" class="modal-body">
+      <label class="field">
+        <span>Library title</span>
+        <input name="libraryTitle" type="text" autofocus aria-describedby="library-title-hint" />
+      </label>
+      <p id="library-title-hint" class="field-hint">Leave blank to use the title from the card.</p>
+      <label class="field">
+        <span>Customer / Order Ref</span>
+        <input name="customer" type="text" />
+      </label>
+      <label class="field">
+        <span>Notes</span>
+        <textarea name="notes" rows="3"></textarea>
+      </label>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-details>Cancel</button>
+        <button type="submit" class="btn btn-primary">Save details</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- New / Rename Batch Modal -->
   <div id="modal-batch" class="modal-overlay" hidden>
     <div class="modal-dialog modal-sm" role="dialog" aria-modal="true" aria-labelledby="modal-batch-title">
@@ -472,9 +516,7 @@
     </button>
     <div class="context-menu-divider" role="separator"></div>
     <button type="button" class="context-menu-item is-danger" role="menuitem" data-batch-menu-action="delete">
-      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-        <path d="M4.5 6h11M8 6V4.2h4V6m-6.5 0l.7 10h7.6l.7-10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
+      <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-delete"/></svg>
       <span>Delete Batch</span>
     </button>
   </div>

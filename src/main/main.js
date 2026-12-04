@@ -2,7 +2,7 @@ const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativ
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
-const { LibraryStore, safeFileName } = require('./libraryStore');
+const { LibraryStore, safeFileName, getDisplayTitle } = require('./libraryStore');
 const { downloadCardImages } = require('./cardImageExport');
 const { startLocalApi, DEFAULT_PORT } = require('./localApi');
 
@@ -524,11 +524,11 @@ async function openCardInEditor(cardId) {
   setEditorVisible(true);
   mainWindow?.webContents.send('editor:cardChanged', {
     cardId: card.id,
-    title: card.title,
+    title: card.displayTitle,
     batchId: card.batchId,
     status: card.status,
   });
-  mainWindow?.webContents.send('editor:status', { state: 'loading', message: `Loading "${card.title}"...` });
+  mainWindow?.webContents.send('editor:status', { state: 'loading', message: `Loading "${card.displayTitle}"...` });
 
   try {
     await waitForEditorReady();
@@ -622,7 +622,7 @@ async function openCardInEditor(cardId) {
     `);
     broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
 
-    mainWindow?.webContents.send('editor:status', { state: 'ready', message: `Editing "${card.title}"` });
+    mainWindow?.webContents.send('editor:status', { state: 'ready', message: `Editing "${card.displayTitle}"` });
 
     // Auto-generate thumbnail if missing after frame images settle
     if (!card.hasThumb) {
@@ -1165,7 +1165,7 @@ function registerIpc() {
     if (!card) return { canceled: true };
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Export Card (.cardconjurer)',
-      defaultPath: path.join(store.exportsDir, `${safeFileName(card.title)}.cardconjurer`),
+      defaultPath: path.join(store.exportsDir, `${safeFileName(card.displayTitle)}.cardconjurer`),
       filters: [{ name: 'CardConjurer File', extensions: ['cardconjurer'] }],
     });
     if (res.canceled || !res.filePath) return { canceled: true };
@@ -1204,7 +1204,7 @@ function registerIpc() {
     }
     mainWindow?.webContents.send('editor:cardChanged', {
       cardId: saved.id,
-      title: saved.title,
+      title: saved.displayTitle,
       batchId: saved.batchId,
       status: saved.status,
     });
@@ -1214,9 +1214,10 @@ function registerIpc() {
 
   ipcMain.handle('editor:exportPng', async () => {
     const { title, dataUrl } = await captureFullResPng();
+    const libraryTitle = activeCardId && store.getCard(activeCardId)?.libraryTitle;
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Export High-Res Card PNG',
-      defaultPath: path.join(store.exportsDir, `${safeFileName(title)}.png`),
+      defaultPath: path.join(store.exportsDir, `${safeFileName(getDisplayTitle({ title, libraryTitle }))}.png`),
       filters: [{ name: 'PNG Image', extensions: ['png'] }],
     });
     if (res.canceled || !res.filePath) return { canceled: true };

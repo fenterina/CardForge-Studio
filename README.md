@@ -9,7 +9,7 @@ A standalone Windows desktop app for creating, organizing, and editing custom tr
 You do **not** need Node.js, Git, or any programming tools to use CardForge Studio.
 
 1. Go to the **[Latest Release page](https://github.com/fenterina/CardForge-Studio/releases/latest)**.
-2. Under **Assets**, click **`CardForge Studio-1.0.0-win-portable.exe`** to download it.
+2. Under **Assets**, download the Windows portable `.exe`.
 3. Double-click the downloaded `.exe` file to open **CardForge Studio**.
    - *Windows SmartScreen note:* Because this is a free, unsigned indie app, Windows may show a *"Windows protected your PC"* popup the first time you open it. Click **More info** -> **Run anyway**.
 4. *(Optional)* Right-click the **CardForge Studio** icon on your taskbar and click **Pin to taskbar** for 1-click access anytime.
@@ -20,6 +20,7 @@ Your batches, saved cards, artwork, and pinned Google Sheets links are automatic
 
 ## Features
 
+- Use the pencil on a card to edit its library title, customer/order reference, and notes. The library hides CardConjurer title styling such as `{outline20}` and `{fontcolorwhite}` while preserving the printed design.
 - Click **Select** beside the sort menu to work with multiple cards. Click cards individually or use **Select all** in the floating bottom bar to select every card in the current filtered view. Use the bar to download full-resolution PNG, JPEG, or WebP files, or to delete the selection after confirmation. **Done** exits selection mode. Image downloads use the online CardConjurer engine.
 - **Batches & Library Tab:** Organize card orders into batches, sort by **oldest or newest created/saved date**, search & filter by frame style or status (`Draft`, `Review`, `Ready`, `Exported`), duplicate previous cards as templates, and import/export `.cardconjurer` files.
 - **Card Editor Tab (Full CardConjurer Engine):** Click any card in a batch to open and tweak it live — with direct **scroll-wheel zoom**, **click-and-drag art panning**, **double-click auto-fit**, **Save to Batch (`Ctrl+S`)**, and full high-res **Export PNG**.

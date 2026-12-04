@@ -1086,12 +1086,25 @@ textarea:focus-visible {
 .tile-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.status-select { min-width: 0; }
+.icon-definitions { position: absolute; width: 0; height: 0; overflow: hidden; }
+.card-action-icon {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
 }
 
 .tile-btn {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 28px;
+  padding: 0;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -1104,18 +1117,23 @@ textarea:focus-visible {
 }
 
 .tile-btn svg {
-  width: 13.5px;
-  height: 13.5px;
+  width: 18px;
+  height: 18px;
 }
 
-.tile-btn:hover {
+.tile-btn:hover, .tile-btn:focus-visible {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
 
-.tile-btn.is-danger:hover {
+.tile-btn[data-action="details"] { color: var(--accent-text); }
+.tile-btn[data-action="delete"] { color: #e59a9a; }
+.tile-btn[data-action="delete"]:is(:hover, :focus-visible) {
+  background: rgba(248, 113, 113, .12);
   color: var(--danger);
 }
+
+#btn-delete-selected .card-action-icon { width: 16px; height: 16px; }
 
 /* ---- Empty & Loading States ---- */
 .empty-state {
@@ -1389,6 +1407,15 @@ textarea:focus-visible {
 }
 
 .modal-sm { max-width: 420px; }
+#card-details-dialog {
+  padding: 0;
+  color: var(--text-primary);
+  box-shadow: 0 16px 60px rgba(0, 0, 0, .45);
+}
+#card-details-dialog:not([open]) { display: none; }
+#card-details-dialog::backdrop { background: rgba(7, 10, 18, .74); }
+.field-hint { margin: -8px 0 0; color: var(--text-secondary); font-size: 11.5px; }
+.form-error { margin: 0; color: var(--danger); }
 .modal-md { max-width: 560px; }
 .modal-lg { max-width: 760px; }
 

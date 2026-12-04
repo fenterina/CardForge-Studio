@@ -7,6 +7,15 @@ function uid(prefix) {
   return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
 }
 
+// CardConjurer uses inline styling in the printed title. Only strip styling,
+// so symbols like {W} and literal braces continue to work in library names.
+function getDisplayTitle({ title, libraryTitle }) {
+  if (libraryTitle) return libraryTitle;
+  return String(title || '')
+    .replace(/\{(?:outline|font|shadow|kerning|linecap|linejoin)[^{}]*\}|\{\/?[bi]\}/gi, '')
+    .trim() || 'Untitled Card';
+}
+
 function safeFileName(name) {
   return String(name || 'card')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '')
@@ -185,12 +194,13 @@ class LibraryStore {
     const idx = this.readIndex();
     const q = String(search || '').trim().toLowerCase();
     const filtered = idx.cards
+      .map((card) => ({ ...card, displayTitle: getDisplayTitle(card) }))
       .filter((c) => {
         if (batchId && batchId !== 'all' && c.batchId !== batchId) return false;
         if (style && style !== 'all' && c.style !== style) return false;
         if (status && status !== 'all' && c.status !== status) return false;
         if (q) {
-          const hay = `${c.title} ${c.type || ''} ${c.notes || ''} ${c.customer || ''}`.toLowerCase();
+          const hay = `${c.displayTitle} ${c.title} ${c.type || ''} ${c.notes || ''} ${c.customer || ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -214,7 +224,7 @@ class LibraryStore {
         case 'updated-asc':
           return timeOf(a.updatedAt || a.createdAt) - timeOf(b.updatedAt || b.createdAt);
         case 'title-asc':
-          return String(a.title || '').localeCompare(String(b.title || ''));
+          return a.displayTitle.localeCompare(b.displayTitle);
         case 'updated-desc':
         default:
           return timeOf(b.updatedAt || b.createdAt) - timeOf(a.updatedAt || a.createdAt);
@@ -235,6 +245,7 @@ class LibraryStore {
     }
     return {
       ...meta,
+      displayTitle: getDisplayTitle(meta),
       hasThumb: Boolean(meta.thumbFile && fs.existsSync(path.join(this.thumbsDir, meta.thumbFile))),
       cardData,
     };
@@ -318,7 +329,7 @@ class LibraryStore {
     if (batch) batch.updatedAt = now;
     this.writeIndex(idx);
 
-    return { ...meta, hasThumb: Boolean(thumbFile), cardData };
+    return { ...meta, displayTitle: getDisplayTitle(meta), hasThumb: Boolean(thumbFile), cardData };
   }
 
   updateCard(id, patch) {
@@ -368,6 +379,11 @@ class LibraryStore {
     for (const field of ['title', 'batchId', 'status', 'customer', 'notes', 'style']) {
       if (patch[field] !== undefined) meta[field] = patch[field];
     }
+    if (patch.libraryTitle !== undefined) {
+      const name = String(patch.libraryTitle || '').trim();
+      if (name && name !== getDisplayTitle({ title: meta.title })) meta.libraryTitle = name;
+      else delete meta.libraryTitle;
+    }
 
     meta.updatedAt = now;
     const batch = idx.batches.find((b) => b.id === meta.batchId);
@@ -382,7 +398,7 @@ class LibraryStore {
     if (!existing) throw new Error(`Card not found: ${id}`);
     const newCard = this.createCard({
       batchId: targetBatchId || existing.batchId,
-      title: `${existing.title} (Copy)`,
+      title: `${existing.displayTitle} (Copy)`,
       style: existing.style,
       colors: existing.colors,
       status: 'draft',
@@ -465,7 +481,7 @@ class LibraryStore {
           data.artSource = '/img/blank.png';
         }
       }
-      bundle.push({ key: card.title, data });
+      bundle.push({ key: card.displayTitle, data });
     }
     fs.writeFileSync(outPath, JSON.stringify(bundle, null, 2), 'utf8');
     return { count: bundle.length, outPath };
@@ -549,4 +565,4 @@ class LibraryStore {
   }
 }
 
-module.exports = { LibraryStore, safeFileName };
+module.exports = { LibraryStore, safeFileName, getDisplayTitle };

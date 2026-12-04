@@ -79,6 +79,8 @@ const els = {
 
   modalNewCard: document.getElementById('modal-new-card'),
   formNewCard: document.getElementById('form-new-card'),
+  detailsDialog: document.getElementById('card-details-dialog'),
+  detailsForm: document.getElementById('form-card-details'),
   newCardBatch: document.getElementById('new-card-batch'),
   newCardArtPath: document.getElementById('new-card-art-path'),
 
@@ -363,6 +365,13 @@ function toggleSelectionMode() {
   renderSelection();
 }
 
+function tileAction(action, label, card) {
+  return `<button type="button" class="tile-btn" data-action="${action}" data-card-id="${escapeHtml(card.id)}"
+      title="${label}" aria-label="${label} — ${escapeHtml(card.displayTitle)}">
+    <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-${action}"></use></svg>
+  </button>`;
+}
+
 function renderCards() {
   if (!state.cards.length) {
     els.cardsGrid.innerHTML = '';
@@ -375,12 +384,13 @@ function renderCards() {
 
   els.cardsGrid.innerHTML = state.cards
     .map((card) => {
+      const title = escapeHtml(card.displayTitle);
       const thumbHtml = card.hasThumb
-        ? `<img class="card-thumb-img" src="${apiUrl}/thumbs/${encodeURIComponent(card.thumbFile)}?t=${encodeURIComponent(card.updatedAt)}" alt="${escapeHtml(card.title)}" loading="lazy" />`
+        ? `<img class="card-thumb-img" src="${apiUrl}/thumbs/${encodeURIComponent(card.thumbFile)}?t=${encodeURIComponent(card.updatedAt)}" alt="${title}" loading="lazy" />`
         : `
           <div class="card-placeholder">
             <div class="placeholder-top">
-              <span class="placeholder-title">${escapeHtml(card.title)}</span>
+              <span class="placeholder-title">${title}</span>
               <span class="placeholder-mana">${escapeHtml(card.mana || '')}</span>
             </div>
             <div class="placeholder-mid">Click to render &amp; edit in Studio</div>
@@ -394,7 +404,7 @@ function renderCards() {
       return `
         <article class="card-tile" data-card-id="${escapeHtml(card.id)}">
           <label class="card-pick">
-            <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${escapeHtml(card.title)}" />
+            <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${title}" />
           </label>
           <button class="card-thumb-btn" data-action="open" data-card-id="${escapeHtml(card.id)}" title="Open in Card Editor">
             ${thumbHtml}
@@ -405,7 +415,7 @@ function renderCards() {
 
           <div class="card-meta">
             <div class="card-title-row">
-              <h3 class="card-title" title="${escapeHtml(card.title)}">${escapeHtml(card.title)}</h3>
+              <h3 class="card-title" title="${title}">${title}</h3>
               <span class="style-tag">${styleLabel(card.style)}</span>
             </div>
             <div class="card-time">${state.sortBy.startsWith('created') ? 'Created ' + formatCardDate(card.createdAt) : 'Saved ' + formatCardDate(card.updatedAt || card.createdAt)}</div>
@@ -419,22 +429,10 @@ function renderCards() {
               </select>
 
               <div class="tile-actions">
-                <button class="tile-btn" data-action="duplicate" data-card-id="${escapeHtml(card.id)}" title="Duplicate card">
-                  <svg viewBox="0 0 20 20" fill="none">
-                    <rect x="7" y="7" width="9.5" height="9.5" rx="1.5" stroke="currentColor" stroke-width="1.6" />
-                    <path d="M13 7V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v6.5A1.5 1.5 0 0 0 5 13h2" stroke="currentColor" stroke-width="1.6" />
-                  </svg>
-                </button>
-                <button class="tile-btn" data-action="export" data-card-id="${escapeHtml(card.id)}" title="Export .cardconjurer">
-                  <svg viewBox="0 0 20 20" fill="none">
-                    <path d="M10 12V3m0 0L6.5 6.5M10 3l3.5 3.5M4 15.5h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                </button>
-                <button class="tile-btn is-danger" data-action="delete" data-card-id="${escapeHtml(card.id)}" title="Delete card">
-                  <svg viewBox="0 0 20 20" fill="none">
-                    <path d="M4.5 6h11M8 6V4.2h4V6m-6.5 0l.7 10h7.6l.7-10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                </button>
+                ${tileAction('details', 'Edit card details', card)}
+                ${tileAction('duplicate', 'Duplicate card', card)}
+                ${tileAction('export', 'Export .cardconjurer', card)}
+                ${tileAction('delete', 'Delete card', card)}
               </div>
             </div>
           </div>
@@ -766,6 +764,9 @@ els.cardsGrid.addEventListener('click', async (e) => {
 
   if (action === 'open') {
     await openCard(cardId);
+  } else if (action === 'details') {
+    const card = state.cards.find((item) => item.id === cardId);
+    if (card) openCardDetails(card);
   } else if (action === 'duplicate') {
     await api.duplicateCard(cardId);
     showToast('Card duplicated');
@@ -775,7 +776,7 @@ els.cardsGrid.addEventListener('click', async (e) => {
     if (res?.outPath) showToast(`Exported to ${res.outPath}`);
   } else if (action === 'delete') {
     const card = state.cards.find((c) => c.id === cardId);
-    if (confirm(`Delete "${card?.title || 'this card'}" from your library?`)) {
+    if (confirm(`Delete "${card?.displayTitle || 'this card'}" from your library?`)) {
       await api.deleteCard(cardId);
       showToast('Card deleted');
       await refreshData();
@@ -795,6 +796,53 @@ els.cardsGrid.addEventListener('change', async (e) => {
 });
 
 // Topbar & Empty state buttons
+function openCardDetails(card) {
+  const form = els.detailsForm;
+  form.dataset.cardId = card.id;
+  form.elements.libraryTitle.defaultValue = card.displayTitle;
+  form.elements.customer.defaultValue = card.customer || '';
+  form.elements.notes.defaultValue = card.notes || '';
+  form.querySelector('.form-error').hidden = true;
+  form.reset();
+  els.detailsDialog.showModal();
+  form.elements.libraryTitle.select();
+}
+
+els.detailsDialog.addEventListener('click', (e) => {
+  if (e.target.closest('[data-close-details]')) els.detailsDialog.close();
+});
+
+els.detailsForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = els.detailsForm;
+  const submit = form.querySelector('[type="submit"]');
+  if (submit.disabled) return;
+  const patch = {};
+  for (const [name, value] of new FormData(form)) {
+    if (value !== form.elements[name].defaultValue) patch[name] = value.trim();
+  }
+  if (!Object.keys(patch).length) return els.detailsDialog.close();
+  const id = form.dataset.cardId;
+  submit.disabled = true;
+  try {
+    const saved = await api.updateCard(id, patch);
+    if (state.activeCardId === id) {
+      state.activeCardTitle = saved.displayTitle;
+      els.activeCardPill.textContent = saved.displayTitle;
+    }
+    els.detailsDialog.close();
+    await refreshData();
+    els.cardsGrid.querySelector(`[data-action="details"][data-card-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+    showToast('Card details saved');
+  } catch (err) {
+    const error = form.querySelector('.form-error');
+    error.textContent = err.message || 'Could not save card details';
+    error.hidden = false;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
 function openNewCardModal() {
   els.formNewCard.reset();
   els.newCardArtPath.value = '';
@@ -854,7 +902,7 @@ document.getElementById('btn-editor-save').addEventListener('click', async () =>
   try {
     const targetBatch = state.selectedBatchId === 'all' ? state.batches[0]?.id : state.selectedBatchId;
     const saved = await api.saveFromEditor({ batchId: targetBatch });
-    showToast(`Saved "${saved.title}" to library`);
+    showToast(`Saved "${saved.displayTitle}" to library`);
   } catch (err) {
     showToast(`Save failed: ${err.message}`);
   }
@@ -931,7 +979,7 @@ els.formNewCard.addEventListener('submit', async (e) => {
   });
 
   closeModal('modal-new-card');
-  showToast(`Created "${created.title}"`);
+  showToast(`Created "${created.displayTitle}"`);
   await refreshData();
 
   if (openAfterCreate) {
@@ -984,6 +1032,7 @@ window.addEventListener(
 );
 
 document.addEventListener('keydown', (e) => {
+  if (els.detailsDialog.open) return;
   if (e.key === 'Escape') {
     if (state.view === 'library' && state.selectionMode && !state.selectionBusy && !state.modalOpenCount && !state.openBatchMenuId) {
       toggleSelectionMode();

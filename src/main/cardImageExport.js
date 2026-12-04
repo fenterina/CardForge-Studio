@@ -134,7 +134,7 @@ async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCa
       try {
         const card = getCard(id);
         if (!card?.cardData) throw new Error('Saved card data is missing.');
-        title = card.title;
+        title = card.displayTitle;
         const payload = JSON.stringify(JSON.stringify(card.cardData));
         const script = `(${renderCardImage})(JSON.parse(${payload}), ${JSON.stringify(format)})`;
         needsLoad = true; // Discard a partially loaded or timed-out render before the next card.
