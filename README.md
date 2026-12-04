@@ -20,6 +20,7 @@ Your batches, saved cards, artwork, and pinned Google Sheets links are automatic
 
 ## Features
 
+- **Batch actions:** Check individual cards or use **Select all** to select every card shown by the current batch and filters. Choose **Download** to save a full-resolution PNG, JPEG, or WebP per card to a folder, or **Delete** to remove the selected cards after confirmation. Image downloads use the online CardConjurer engine.
 - **Batches & Library Tab:** Organize card orders into batches, sort by **oldest or newest created/saved date**, search & filter by frame style or status (`Draft`, `Review`, `Ready`, `Exported`), duplicate previous cards as templates, and import/export `.cardconjurer` files.
 - **Card Editor Tab (Full CardConjurer Engine):** Click any card in a batch to open and tweak it live — with direct **scroll-wheel zoom**, **click-and-drag art panning**, **double-click auto-fit**, **Save to Batch (`Ctrl+S`)**, and full high-res **Export PNG**.
 - **Browser Tab:** Built-in general browser right next to the Card Editor for searching Google, opening **Canva** reference libraries, **Scryfall**, or shared **Google Sheets** links. Paste any URL or search query, click **`+ Pin Link`** to save 1-click bookmarks, or use the external-browser button to open pages that require Google Sign-In in your system browser.

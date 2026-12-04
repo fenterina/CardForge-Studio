@@ -401,18 +401,27 @@ class LibraryStore {
   }
 
   deleteCard(id) {
+    this.deleteCards([id]);
+    return { deleted: id };
+  }
+
+  deleteCards(ids, batchId = 'all') {
+    if (!Array.isArray(ids) || !ids.length) throw new Error('Select at least one card.');
+    const selected = new Set(ids);
     const idx = this.readIndex();
-    const pos = idx.cards.findIndex((c) => c.id === id);
-    if (pos === -1) throw new Error(`Card not found: ${id}`);
-    idx.cards.splice(pos, 1);
+    const removed = idx.cards.filter((card) => selected.has(card.id));
+    if (removed.length !== selected.size || removed.some((card) => batchId !== 'all' && card.batchId !== batchId)) {
+      throw new Error('The selection changed. Refresh the batch and try again.');
+    }
+    idx.cards = idx.cards.filter((card) => !selected.has(card.id));
     this.writeIndex(idx);
 
-    for (const f of [this.cardFilePath(id), this.thumbFilePath(id)]) {
-      if (fs.existsSync(f)) {
-        try { fs.unlinkSync(f); } catch {}
+    for (const id of selected) {
+      for (const file of [this.cardFilePath(id), this.thumbFilePath(id)]) {
+        try { fs.rmSync(file, { force: true }); } catch {}
       }
     }
-    return { deleted: id };
+    return { count: selected.size };
   }
 
   // ---- Import / Export .cardconjurer ----

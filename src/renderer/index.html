@@ -203,6 +203,21 @@
           </div>
         </div>
 
+        <div id="selection-bar" class="selection-bar" role="group" aria-label="Card selection" hidden>
+          <label class="select-all" title="Select every card in the current results">
+            <input id="select-all-cards" type="checkbox" /> Select all
+          </label>
+          <span id="selection-count" role="status"></span>
+          <div id="selection-actions" class="toolbar-controls" hidden>
+            <select id="download-format" class="select-input" aria-label="Download image format">
+              <option value="png">PNG</option>
+              <option value="jpeg">JPEG</option>
+              <option value="webp">WebP</option>
+            </select>
+            <button id="btn-download-selected" class="btn btn-secondary" type="button">Download</button>
+            <button id="btn-delete-selected" class="btn btn-ghost" type="button">Delete</button>
+          </div>
+        </div>
         <div id="cards-grid" class="cards-grid"></div>
 
         <div id="empty-state" class="empty-state" hidden>

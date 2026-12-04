@@ -9,6 +9,9 @@ const state = {
   sortBy: 'updated-desc',
   batches: [],
   cards: [],
+  selectedCards: new Set(),
+  selectionBusy: false,
+  selectionProgress: '',
   browserTabs: [],
   activeBrowserTabId: null,
   currentBrowserUrl: 'https://www.google.com/',
@@ -63,6 +66,13 @@ const els = {
   filterStyle: document.getElementById('filter-style'),
   filterStatus: document.getElementById('filter-status'),
   sortCards: document.getElementById('sort-cards'),
+  selectionBar: document.getElementById('selection-bar'),
+  selectAll: document.getElementById('select-all-cards'),
+  selectionCount: document.getElementById('selection-count'),
+  selectionActions: document.getElementById('selection-actions'),
+  downloadFormat: document.getElementById('download-format'),
+  downloadSelected: document.getElementById('btn-download-selected'),
+  deleteSelected: document.getElementById('btn-delete-selected'),
   cardsGrid: document.getElementById('cards-grid'),
   emptyState: document.getElementById('empty-state'),
 
@@ -170,25 +180,49 @@ function closeModal(id) {
 
 // ---- Data Loading & Rendering ----
 
+let refreshVersion = 0;
+let displayedBatchId = 'all';
+let refreshing = false;
+
 async function refreshData() {
-  const [batches, allCards, filteredCards] = await Promise.all([
-    api.listBatches(),
-    api.listCards({}),
-    api.listCards({
-      batchId: state.selectedBatchId,
-      search: state.search,
-      style: state.filterStyle,
-      status: state.filterStatus,
-      sort: state.sortBy,
-    }),
-  ]);
-
-  state.batches = batches;
-  state.cards = filteredCards;
-  els.countAll.textContent = String(allCards.length);
-
-  renderBatches();
-  renderCards();
+  const version = ++refreshVersion;
+  if (displayedBatchId !== state.selectedBatchId) {
+    state.selectedCards.clear();
+    displayedBatchId = state.selectedBatchId;
+  }
+  refreshing = true;
+  renderSelection();
+  try {
+    const [batches, allCards, filteredCards] = await Promise.all([
+      api.listBatches(),
+      api.listCards({}),
+      api.listCards({
+        batchId: state.selectedBatchId,
+        search: state.search,
+        style: state.filterStyle,
+        status: state.filterStatus,
+        sort: state.sortBy,
+      }),
+    ]);
+    if (version !== refreshVersion) return;
+    state.selectedCards = new Set(filteredCards.filter((card) => state.selectedCards.has(card.id)).map((card) => card.id));
+    state.batches = batches;
+    state.cards = filteredCards;
+    els.countAll.textContent = String(allCards.length);
+    renderBatches();
+    renderCards();
+  } catch (err) {
+    if (version !== refreshVersion) return;
+    state.cards = [];
+    state.selectedCards.clear();
+    renderCards();
+    showToast(err.message || 'Could not load cards', 5000);
+  } finally {
+    if (version === refreshVersion) {
+      refreshing = false;
+      renderSelection();
+    }
+  }
 }
 
 function renderBatches() {
@@ -297,6 +331,24 @@ function renderEditorHistory(history) {
   }
 }
 
+function renderSelection() {
+  const count = state.selectedCards.size;
+  const busy = refreshing || state.selectionBusy;
+  els.selectionBar.hidden = !state.cards.length && !state.selectionBusy;
+  els.selectionActions.hidden = !count;
+  els.selectionCount.textContent = state.selectionProgress || (count ? `${count} selected` : '');
+  els.selectAll.checked = count > 0 && count === state.cards.length;
+  els.selectAll.indeterminate = count > 0 && count < state.cards.length;
+  els.selectAll.disabled = busy || !state.cards.length;
+  for (const control of [els.downloadSelected, els.deleteSelected, els.downloadFormat]) {
+    control.disabled = busy || !count;
+  }
+  for (const checkbox of els.cardsGrid.querySelectorAll('.card-checkbox')) {
+    checkbox.checked = state.selectedCards.has(checkbox.dataset.cardId);
+    checkbox.disabled = busy;
+  }
+}
+
 function renderCards() {
   if (!state.cards.length) {
     els.cardsGrid.innerHTML = '';
@@ -336,6 +388,7 @@ function renderCards() {
 
           <div class="card-meta">
             <div class="card-title-row">
+              <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${escapeHtml(card.title)}" title="Select card" />
               <h3 class="card-title" title="${escapeHtml(card.title)}">${escapeHtml(card.title)}</h3>
               <span class="style-tag">${styleLabel(card.style)}</span>
             </div>
@@ -630,6 +683,59 @@ els.sortCards.addEventListener('change', () => {
   refreshData();
 });
 
+els.selectAll.addEventListener('change', () => {
+  state.selectedCards = new Set(els.selectAll.checked ? state.cards.map((card) => card.id) : []);
+  renderSelection();
+});
+
+els.cardsGrid.addEventListener('change', (e) => {
+  if (!e.target.matches('.card-checkbox')) return;
+  const id = e.target.dataset.cardId;
+  if (e.target.checked) state.selectedCards.add(id);
+  else state.selectedCards.delete(id);
+  renderSelection();
+});
+
+api.onDownloadProgress(({ current, total }) => {
+  state.selectionProgress = `Downloading card ${current} of ${total}…`;
+  els.selectionCount.textContent = state.selectionProgress;
+});
+
+async function runSelectionAction(action) {
+  if (refreshing || state.selectionBusy || !state.selectedCards.size) return;
+  const ids = [...state.selectedCards];
+  const cardsLabel = ids.length === 1 ? '1 card' : `${ids.length} cards`;
+  if (action === 'delete' && !confirm(`Permanently delete ${cardsLabel} from your library?`)) return;
+  state.selectionBusy = true;
+  state.selectionProgress = action === 'delete' ? 'Deleting…' : 'Preparing download…';
+  renderSelection();
+  try {
+    if (action === 'delete') {
+      await api.deleteCards(ids, state.selectedBatchId);
+      showToast(`Deleted ${cardsLabel}`);
+    } else {
+      const result = await api.downloadCardImages(ids, els.downloadFormat.value);
+      if (result.canceled) return;
+      for (const id of result.savedIds) state.selectedCards.delete(id);
+      if (result.failedCount) {
+        showToast(`Downloaded ${result.savedIds.length} of ${ids.length} cards. ${result.failedCount} failed.`, 6000);
+      } else {
+        showToast(`Downloaded ${cardsLabel} to ${result.directory}`, 5000);
+      }
+    }
+  } catch (err) {
+    showToast(err.message || 'Could not complete the selection action', 6000);
+  } finally {
+    state.selectionBusy = false;
+    state.selectionProgress = '';
+    renderSelection();
+    await refreshData();
+  }
+}
+
+els.downloadSelected.addEventListener('click', () => runSelectionAction('download'));
+els.deleteSelected.addEventListener('click', () => runSelectionAction('delete'));
+
 els.cardsGrid.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-action]');
   if (!btn || btn.tagName === 'SELECT') return;
@@ -661,6 +767,7 @@ els.cardsGrid.addEventListener('change', async (e) => {
   const newStatus = sel.value;
   sel.dataset.status = newStatus;
   await api.updateCard(cardId, { status: newStatus });
+  await refreshData();
   showToast(`Status updated to ${newStatus}`);
 });
 

@@ -805,6 +805,39 @@ textarea:focus-visible {
 }
 
 /* ---- Smooth Canva-Style Card Grid ---- */
+.selection-bar, .select-all {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.selection-bar {
+  min-height: 34px;
+  flex-wrap: wrap;
+  column-gap: 16px;
+  margin-bottom: 14px;
+}
+
+.select-all, .card-checkbox {
+  cursor: pointer;
+}
+
+.select-all input, .card-checkbox {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+#selection-count { color: var(--text-secondary); }
+#btn-delete-selected { color: var(--danger); }
+
+.card-tile:has(.card-checkbox:checked) {
+  border-color: var(--accent-hover);
+  box-shadow: 0 0 0 1px var(--accent-hover);
+}
+
 .cards-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
@@ -927,12 +960,12 @@ textarea:focus-visible {
 
 .card-title-row {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
   gap: 6px;
 }
 
 .card-title {
+  flex: 1;
   margin: 0;
   font-size: 13px;
   font-weight: 500;

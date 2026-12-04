@@ -1,0 +1,157 @@
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { BrowserWindow } = require('electron');
+const { safeFileName } = require('./libraryStore');
+
+const extensions = new Map([['png', 'png'], ['jpeg', 'jpg'], ['webp', 'webp']]);
+
+// This function runs in the isolated CardConjurer page.
+async function renderCardImage(payload, format) {
+  const key = '__cardforge_download__';
+  const inlineImages = new Map();
+  const { ImageLoadTracker, FontLoadTracker } = window;
+  ImageLoadTracker.start();
+  FontLoadTracker.start();
+  try {
+    const json = JSON.stringify(payload, (_key, value) => {
+      if (typeof value === 'string' && value.startsWith('data:image/')) inlineImages.set(value, null);
+      return value;
+    });
+    try {
+      localStorage.setItem(key, json);
+    } catch (err) {
+      if (err.name !== 'QuotaExceededError' || !inlineImages.size) throw err;
+      // Imported artwork, custom frames and masks can exceed the editor's storage quota.
+      for (const source of inlineImages.keys()) {
+        const blob = await (await fetch(source)).blob();
+        inlineImages.set(source, URL.createObjectURL(blob));
+      }
+      localStorage.setItem(key, JSON.stringify(payload, (_key, value) => inlineImages.get(value) || value));
+    }
+    await window.loadCard(key);
+    const frameImages = window.card.frames.flatMap((frame) => [frame.image, ...frame.masks.map((mask) => mask.image)]);
+    await Promise.all(frameImages.map((image) => image.decode()));
+    await window.drawText();
+    const [images] = await Promise.all([
+      ImageLoadTracker.waitForAll(), FontLoadTracker.waitForAll(), document.fonts.ready,
+    ]);
+    if (images.some((image) => !image)) throw new Error('A card image could not be loaded.');
+
+    // Redraw with the loaded assets and fonts before reading the full-size canvas.
+    window.cardContext.resetTransform();
+    window.drawFrames();
+    await window.drawText();
+    await window.bottomInfoEdited();
+    window.drawCard();
+    let canvas = window.cardCanvas;
+    if (format === 'jpeg') {
+      const opaque = document.createElement('canvas');
+      opaque.width = canvas.width;
+      opaque.height = canvas.height;
+      const context = opaque.getContext('2d');
+      context.fillStyle = 'white';
+      context.fillRect(0, 0, opaque.width, opaque.height);
+      context.drawImage(canvas, 0, 0);
+      canvas = opaque;
+    }
+    return canvas.toDataURL(`image/${format}`, 0.95);
+  } finally {
+    ImageLoadTracker.stop();
+    FontLoadTracker.stop();
+    localStorage.removeItem(key);
+    for (const url of inlineImages.values()) {
+      if (url) URL.revokeObjectURL(url);
+    }
+  }
+}
+
+async function withTimeout(promise, message) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), 60000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function writeCardImage(directory, title, extension, data) {
+  let name = safeFileName(title).replace(/\.+$/, '') || 'card';
+  if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name)) name = `_${name}`;
+  for (let copy = 1; ; copy++) {
+    const filename = copy === 1 ? name : `${name} (${copy})`;
+    const filePath = path.join(directory, `${filename}.${extension}`);
+    let handle;
+    try {
+      handle = await fs.open(filePath, 'wx');
+    } catch (err) {
+      if (err.code === 'EEXIST') continue;
+      throw err;
+    }
+    try {
+      try {
+        await handle.writeFile(data);
+      } finally {
+        await handle.close();
+      }
+    } catch (err) {
+      await fs.unlink(filePath);
+      throw err;
+    }
+    return;
+  }
+}
+
+async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCard, directory, ids, format, onProgress }) {
+  const extension = extensions.get(format);
+  if (!extension) throw new Error('Choose PNG, JPEG, or WebP.');
+  const worker = new BrowserWindow({
+    parent, show: false,
+    webPreferences: { partition: 'cardforge-download', sandbox: true, backgroundThrottling: false },
+  });
+  worker.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const savedIds = [];
+  const failures = [];
+  let connectionError;
+  let needsLoad = true;
+  try {
+    for (const [index, id] of ids.entries()) {
+      if (worker.isDestroyed()) throw new Error('The download window closed.');
+      onProgress(index + 1, ids.length);
+      if (needsLoad) {
+        try {
+          await withTimeout(worker.loadURL(editorUrl), 'Timed out connecting to CardConjurer.');
+          await waitForEditorReady(worker.webContents);
+          needsLoad = false;
+        } catch (err) {
+          connectionError = err.message;
+          break;
+        }
+      }
+      let title = id;
+      try {
+        const card = getCard(id);
+        if (!card?.cardData) throw new Error('Saved card data is missing.');
+        title = card.title;
+        const payload = JSON.stringify(JSON.stringify(card.cardData));
+        const script = `(${renderCardImage})(JSON.parse(${payload}), ${JSON.stringify(format)})`;
+        needsLoad = true; // Discard a partially loaded or timed-out render before the next card.
+        const url = await withTimeout(worker.webContents.executeJavaScript(script), 'Timed out rendering the card.');
+        const prefix = `data:image/${format};base64,`;
+        if (!url?.startsWith(prefix)) throw new Error('The image could not be encoded.');
+        needsLoad = false;
+        await writeCardImage(directory, title, extension, Buffer.from(url.slice(prefix.length), 'base64'));
+        savedIds.push(id);
+      } catch (err) {
+        failures.push({ title, message: err.message });
+      }
+    }
+  } finally {
+    if (!worker.isDestroyed()) worker.destroy();
+  }
+  return { savedIds, failures, connectionError };
+}
+
+module.exports = { downloadCardImages };

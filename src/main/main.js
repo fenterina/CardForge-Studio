@@ -3,6 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { LibraryStore, safeFileName } = require('./libraryStore');
+const { downloadCardImages } = require('./cardImageExport');
 const { startLocalApi, DEFAULT_PORT } = require('./localApi');
 
 const TOPBAR_HEIGHT = 38;
@@ -388,16 +389,17 @@ function normalizeUrl(raw) {
   return `https://www.google.com/search?q=${encodeURIComponent(s)}`;
 }
 
-async function waitForEditorReady(timeoutMs = 20000) {
-  if (!editorView) throw new Error('Editor view is not initialized');
+async function waitForEditorReady(contents = editorView?.webContents) {
+  if (!contents) throw new Error('Editor view is not initialized');
   const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
+  while (Date.now() - start < 20000) {
+    if (contents.isDestroyed()) throw new Error('Editor window closed.');
     try {
-      const ready = await editorView.webContents.executeJavaScript(
-        `Boolean(typeof window.loadCard === 'function' && window.card && window.cardCanvas)`
+      const ready = await contents.executeJavaScript(
+        `Boolean(typeof window.loadCard === 'function' && window.card?.text && window.cardCanvas && window.availableFrames?.length)`
       );
       if (ready) {
-        editorReady = true;
+        if (contents === editorView?.webContents) editorReady = true;
         return true;
       }
     } catch {
@@ -1063,12 +1065,62 @@ function registerIpc() {
   ipcMain.handle('cards:create', (_e, spec) => store.createCard(spec));
   ipcMain.handle('cards:update', (_e, id, patch) => store.updateCard(id, patch));
   ipcMain.handle('cards:duplicate', (_e, id, targetBatchId) => store.duplicateCard(id, targetBatchId));
+  const deleteSelectedCards = (ids, batchId) => {
+    const result = store.deleteCards(ids, batchId);
+    if (ids.includes(activeCardId)) {
+      activeCardId = null;
+      mainWindow?.webContents.send('editor:cardChanged', { cardId: null });
+    }
+    return result;
+  };
   ipcMain.handle('cards:delete', (_e, id) => {
-    if (activeCardId === id) activeCardId = null;
-    return store.deleteCard(id);
+    deleteSelectedCards([id]);
+    return { deleted: id };
   });
+  ipcMain.handle('cards:deleteSelected', (_e, ids, batchId) => deleteSelectedCards(ids, batchId));
 
   // Dialogs
+  let downloading = false;
+  ipcMain.handle('dialog:downloadCardImages', async (_e, ids, format) => {
+    if (downloading) throw new Error('A download is already in progress.');
+    if (!Array.isArray(ids) || !ids.length) throw new Error('Select at least one card.');
+    downloading = true;
+    try {
+      const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+        title: 'Download card images to folder',
+        defaultPath: app.getPath('downloads'),
+        properties: ['openDirectory', 'createDirectory'],
+        buttonLabel: 'Save images here',
+      });
+      if (canceled || !filePaths.length) return { canceled: true };
+      const directory = filePaths[0];
+      const selected = [...new Set(ids)];
+      const { savedIds, failures, connectionError } = await downloadCardImages({
+        parent: mainWindow, editorUrl: CARDCONJURER_URL, waitForEditorReady,
+        directory, ids: selected, format,
+        getCard: (id) => {
+          const card = store.getCard(id);
+          if (card?.cardData) card.cardData = hydrateArtSource(card.cardData);
+          return card;
+        },
+        onProgress: (current, total) => mainWindow?.webContents.send('cards:downloadProgress', { current, total }),
+      });
+      const failedCount = selected.length - savedIds.length;
+      if (failedCount && mainWindow) {
+        const details = failures.map(({ title, message }) => `${title} — ${message}`);
+        if (connectionError) details.push(connectionError);
+        await dialog.showMessageBox(mainWindow, {
+          type: 'warning', title: 'Card downloads',
+          message: `Saved ${savedIds.length} of ${selected.length} images.`,
+          detail: details.join('\n'),
+        });
+      }
+      return { directory, savedIds, failedCount };
+    } finally {
+      downloading = false;
+    }
+  });
+
   ipcMain.handle('dialog:pickArt', async () => {
     const res = await dialog.showOpenDialog(mainWindow, {
       title: 'Select Card Artwork',
