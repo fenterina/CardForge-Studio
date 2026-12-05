@@ -12,6 +12,18 @@
 <body>
   <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
     <defs>
+      <symbol id="icon-print-unassigned" viewBox="0 0 20 20">
+        <path d="M3 4h6l7.2 7.2a1.5 1.5 0 0 1 0 2.1l-3 3a1.5 1.5 0 0 1-2.1 0L3 8.2Z"/><circle cx="6.5" cy="7" r=".75" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="icon-print-holo" viewBox="0 0 20 20">
+        <path d="m8 3 1.8 4.5L14 9.2l-4.2 1.7L8 15.5l-1.8-4.6L2 9.2l4.2-1.7ZM15.5 2v4m-2-2h4"/>
+      </symbol>
+      <symbol id="icon-print-front-back" viewBox="0 0 20 20">
+        <rect x="3" y="3" width="9" height="12" rx="1.5"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 8 16.5"/>
+      </symbol>
+      <symbol id="icon-print-front" viewBox="0 0 20 20">
+        <rect x="4.5" y="2.5" width="11" height="15" rx="2"/><path d="M7.5 12.5h5"/>
+      </symbol>
       <symbol id="icon-card-details" viewBox="0 0 24 24">
         <path d="m14.5 5.5 4 4M4 20l4.7-1 11-11a2.8 2.8 0 0 0-4-4l-11 11L4 20Z"/>
       </symbol>
@@ -202,29 +214,43 @@
               <input id="search-input" type="search" placeholder="Search cards, types, orders..." />
             </div>
 
-            <select id="filter-style" class="select-input" aria-label="Filter by frame style">
-              <option value="all">All styles</option>
-              <option value="borderless">Borderless</option>
-              <option value="fullart">Full-Art</option>
-              <option value="standard">Standard M15</option>
-            </select>
-
-            <select id="filter-status" class="select-input" aria-label="Filter by status">
-              <option value="all">All statuses</option>
-              <option value="draft">Draft</option>
-              <option value="review">In Review</option>
-              <option value="ready">Ready</option>
-              <option value="exported">Exported</option>
-            </select>
-
             <div class="sort-controls">
-              <select id="sort-cards" class="select-input" aria-label="Sort cards">
-                <option value="updated-desc">Newest updated</option>
-                <option value="updated-asc">Oldest updated</option>
-                <option value="created-desc">Newest created</option>
-                <option value="created-asc">Oldest created</option>
-                <option value="title-asc">Name (A–Z)</option>
-              </select>
+              <button id="btn-filter" class="btn btn-secondary" type="button" popovertarget="library-filters">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 6h4m4 0h7M2.5 14h8m4 0h3"/><circle cx="8.5" cy="6" r="2"/><circle cx="12.5" cy="14" r="2"/></svg>
+                Filter <span id="filter-count" hidden></span>
+              </button>
+              <div id="library-filters" class="library-popover" popover role="group" aria-label="Filter and sort cards">
+                <div class="filter-heading">
+                  <strong>Filter &amp; sort</strong>
+                  <button id="reset-filters" type="button" disabled>Reset</button>
+                </div>
+                <label class="filter-field">Frame style
+                  <select id="filter-style" class="select-input">
+                    <option value="all">All styles</option>
+                    <option value="borderless">Borderless</option>
+                    <option value="fullart">Full-Art</option>
+                    <option value="standard">Standard M15</option>
+                  </select>
+                </label>
+                <label class="filter-field">Status
+                  <select id="filter-status" class="select-input">
+                    <option value="all">All statuses</option>
+                    <option value="draft">Draft</option>
+                    <option value="review">In Review</option>
+                    <option value="ready">Ready</option>
+                    <option value="exported">Exported</option>
+                  </select>
+                </label>
+                <label class="filter-field sort-field">Sort by
+                  <select id="sort-cards" class="select-input">
+                    <option value="updated-desc">Newest updated</option>
+                    <option value="updated-asc">Oldest updated</option>
+                    <option value="created-desc">Newest created</option>
+                    <option value="created-asc">Oldest created</option>
+                    <option value="title-asc">Name (A–Z)</option>
+                  </select>
+                </label>
+              </div>
               <button id="btn-select-cards" class="btn btn-secondary" type="button" aria-expanded="false" aria-controls="selection-bar" disabled>Select</button>
             </div>
           </div>

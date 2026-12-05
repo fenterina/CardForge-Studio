@@ -65,6 +65,9 @@ const els = {
   currentBatchDesc: document.getElementById('current-batch-desc'),
 
   searchInput: document.getElementById('search-input'),
+  filterPanel: document.getElementById('library-filters'),
+  filterCount: document.getElementById('filter-count'),
+  resetFilters: document.getElementById('reset-filters'),
   filterStyle: document.getElementById('filter-style'),
   filterStatus: document.getElementById('filter-status'),
   sortCards: document.getElementById('sort-cards'),
@@ -360,7 +363,7 @@ function renderSelection() {
     const checkbox = tile.querySelector('.card-checkbox');
     checkbox.checked = state.selectedCards.has(tile.dataset.cardId);
     checkbox.disabled = busy;
-    tile.querySelector('.print-select').disabled = busy;
+    tile.querySelector('.print-badge').disabled = busy;
     tile.querySelector('.card-thumb-btn').inert = selecting;
     tile.querySelector('.card-meta').inert = selecting;
   }
@@ -387,6 +390,30 @@ function tileAction(action, label, card) {
   </button>`;
 }
 
+function printPicker(card) {
+  const types = state.appInfo.printTypes;
+  const empty = { id: '', badge: '–', label: 'Unassigned' };
+  const current = types.find((type) => type.id === card.printType) || empty;
+  const menuId = `print-menu-${escapeHtml(card.id)}`;
+  const title = escapeHtml(card.displayTitle);
+  return `
+    <button class="print-badge" type="button" popovertarget="${menuId}" aria-haspopup="menu"
+        data-type="${current.id}" aria-label="Print type for ${title}, ${current.label}" title="Print type · ${current.label}">
+      <svg aria-hidden="true"><use href="#icon-print-${current.id || 'unassigned'}"></use></svg>
+      <span>${current.id ? current.badge : 'Type'}</span>
+    </button>
+    <div id="${menuId}" class="library-popover print-menu" popover role="menu" aria-label="Print type for ${title}">
+      <div class="print-menu-label" aria-hidden="true">Print type</div>
+      ${[...types, empty].map((type) => `
+        ${type.id ? '' : '<div class="context-menu-divider" role="separator"></div>'}
+        <button type="button" role="menuitemradio" tabindex="-1" aria-checked="${type.id === current.id}" data-type="${type.id}">
+          <span class="type-code" aria-hidden="true">${type.badge}</span>
+          ${type.label}
+          <svg class="type-check" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7"/></svg>
+        </button>`).join('')}
+    </div>`;
+}
+
 function renderCards() {
   if (!state.cards.length) {
     els.cardsGrid.innerHTML = '';
@@ -400,8 +427,6 @@ function renderCards() {
   els.cardsGrid.innerHTML = state.cards
     .map((card) => {
       const title = escapeHtml(card.displayTitle);
-      const types = state.appInfo.printTypes;
-      const assigned = types.find((type) => type.id === card.printType);
       const thumbHtml = card.hasThumb
         ? `<img class="card-thumb-img" src="${apiUrl}/thumbs/${encodeURIComponent(card.thumbFile)}?t=${encodeURIComponent(card.updatedAt)}" alt="${title}" loading="lazy" />`
         : `
@@ -420,13 +445,7 @@ function renderCards() {
 
       return `
         <article class="card-tile" data-card-id="${escapeHtml(card.id)}">
-          <label class="print-badge" data-type="${assigned?.id || ''}" title="Print type · ${assigned?.label || 'Unassigned'}">
-            <span aria-hidden="true">${assigned?.badge || 'Type'}</span>
-            <select class="print-select" aria-label="Print type for ${title}">
-              <option value="">Unassigned</option>
-              ${types.map((type) => `<option value="${type.id}" ${type === assigned ? 'selected' : ''}>${type.badge} · ${type.label}</option>`).join('')}
-            </select>
-          </label>
+          ${printPicker(card)}
           <label class="card-pick">
             <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${title}" />
           </label>
@@ -706,19 +725,22 @@ els.searchInput.addEventListener('input', () => {
   refreshData();
 });
 
-els.filterStyle.addEventListener('change', () => {
+function applyLibraryFilters() {
   state.filterStyle = els.filterStyle.value;
-  refreshData();
-});
-
-els.filterStatus.addEventListener('change', () => {
   state.filterStatus = els.filterStatus.value;
-  refreshData();
-});
-
-els.sortCards.addEventListener('change', () => {
   state.sortBy = els.sortCards.value;
+  const count = [els.filterStyle, els.filterStatus, els.sortCards].filter((field) => field.selectedIndex > 0).length;
+  els.filterCount.textContent = String(count);
+  els.filterCount.hidden = !count;
+  els.resetFilters.disabled = !count;
   refreshData();
+}
+
+els.filterPanel.addEventListener('change', applyLibraryFilters);
+els.resetFilters.addEventListener('click', () => {
+  for (const field of [els.filterStyle, els.filterStatus, els.sortCards]) field.selectedIndex = 0;
+  applyLibraryFilters();
+  els.filterStyle.focus();
 });
 
 els.selectCards.addEventListener('click', toggleSelectionMode);
@@ -785,22 +807,57 @@ async function runSelectionAction(action) {
 els.downloadSelected.addEventListener('click', () => runSelectionAction('download'));
 els.deleteSelected.addEventListener('click', () => runSelectionAction('delete'));
 
-els.cardsGrid.addEventListener('change', async (e) => {
-  const select = e.target.closest('.print-select');
-  if (!select) return;
-  const id = select.closest('.card-tile').dataset.cardId;
-  const value = select.value;
+els.cardsGrid.addEventListener('toggle', (e) => {
+  if (e.newState === 'open' && e.target.matches('.print-menu')) {
+    e.target.querySelector('[aria-checked="true"]').focus({ preventScroll: true });
+  }
+}, true);
+
+els.cardsGrid.addEventListener('keydown', (e) => {
+  const option = e.target.closest('[role="menuitemradio"]');
+  if (!option) return;
+  const options = [...option.parentElement.querySelectorAll('[role="menuitemradio"]')];
+  const index = options.indexOf(option);
+  const next = { ArrowDown: (index + 1) % options.length, ArrowUp: (index + options.length - 1) % options.length,
+    Home: 0, End: options.length - 1 }[e.key];
+  if (next === undefined) return;
+  e.preventDefault();
+  options[next].focus();
+});
+
+els.cardsGrid.addEventListener('focusout', (e) => {
+  const menu = e.target.closest('.print-menu');
+  if (menu && e.relatedTarget && !menu.contains(e.relatedTarget) && e.relatedTarget !== menu.previousElementSibling && menu.matches(':popover-open')) {
+    menu.hidePopover();
+  }
+});
+
+els.cardsGrid.addEventListener('click', async (e) => {
+  const option = e.target.closest('.print-menu [role="menuitemradio"]');
+  if (!option || refreshing || state.selectionBusy) return;
+  const tile = option.closest('.card-tile');
+  const badge = tile.querySelector('.print-badge');
+  const id = tile.dataset.cardId;
+  const value = option.dataset.type;
+  option.parentElement.hidePopover();
+  badge.focus({ preventScroll: true });
+  if (badge.dataset.type === value) return;
   try {
     await api.setPrintType(id, value);
     const card = state.cards.find((item) => item.id === id);
     if (!card) return;
     card.printType = value;
     if (id === state.activeCardId) updateEditorExport(value);
-    const badge = select.closest('.print-badge');
     const type = state.appInfo.printTypes.find((item) => item.id === value);
+    const label = type?.label || 'Unassigned';
     badge.dataset.type = value;
-    badge.title = `Print type · ${type?.label || 'Unassigned'}`;
+    badge.title = `Print type · ${label}`;
+    badge.setAttribute('aria-label', `Print type for ${card.displayTitle}, ${label}`);
+    badge.querySelector('use').setAttribute('href', `#icon-print-${value || 'unassigned'}`);
     badge.querySelector('span').textContent = type?.badge || 'Type';
+    for (const item of tile.querySelectorAll('[role="menuitemradio"]')) {
+      item.setAttribute('aria-checked', String(item.dataset.type === value));
+    }
     renderSelection();
   } catch (err) {
     showToast(err.message || 'Could not save the print type', 5000);
@@ -1112,6 +1169,7 @@ window.addEventListener(
 document.addEventListener('keydown', (e) => {
   if (els.detailsDialog.open || els.settingsDialog.open) return;
   if (e.key === 'Escape') {
+    if (document.querySelector('.library-popover:popover-open')) return;
     if (state.view === 'library' && state.selectionMode && !state.selectionBusy && !state.modalOpenCount && !state.openBatchMenuId) {
       toggleSelectionMode();
       els.selectCards.focus();
