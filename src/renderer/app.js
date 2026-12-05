@@ -37,6 +37,7 @@ const els = {
   editorActions: document.getElementById('editor-actions'),
   btnEditorUndo: document.getElementById('btn-editor-undo'),
   btnEditorRedo: document.getElementById('btn-editor-redo'),
+  btnEditorExport: document.getElementById('btn-editor-export-png'),
   batchMenu: document.getElementById('batch-menu'),
   btnWinMin: document.getElementById('btn-win-min'),
   btnWinMax: document.getElementById('btn-win-max'),
@@ -80,6 +81,7 @@ const els = {
   modalNewCard: document.getElementById('modal-new-card'),
   formNewCard: document.getElementById('form-new-card'),
   detailsDialog: document.getElementById('card-details-dialog'),
+  settingsDialog: document.getElementById('settings-dialog'),
   detailsForm: document.getElementById('form-card-details'),
   newCardBatch: document.getElementById('new-card-batch'),
   newCardArtPath: document.getElementById('new-card-art-path'),
@@ -212,6 +214,7 @@ async function refreshData() {
     state.selectedCards = new Set(filteredCards.filter((card) => state.selectedCards.has(card.id)).map((card) => card.id));
     state.batches = batches;
     state.cards = filteredCards;
+    updateEditorExport(allCards.find((card) => card.id === state.activeCardId)?.printType);
     els.countAll.textContent = String(allCards.length);
     renderBatches();
     renderCards();
@@ -337,6 +340,8 @@ function renderEditorHistory(history) {
 
 function renderSelection() {
   const count = state.selectedCards.size;
+  const downloadable = state.cards.filter((card) => state.selectedCards.has(card.id) &&
+    state.appInfo?.printTypes.some((type) => type.id === card.printType)).length;
   const busy = refreshing || state.selectionBusy;
   const selecting = state.selectionMode;
   els.viewLibrary.classList.toggle('is-selecting', selecting);
@@ -344,19 +349,29 @@ function renderSelection() {
   els.selectCards.setAttribute('aria-expanded', String(selecting));
   els.selectCards.disabled = state.selectionBusy || (!selecting && (refreshing || !state.cards.length));
   els.selectionBar.hidden = !selecting;
-  els.selectionCount.textContent = state.selectionProgress || `${count} selected`;
+  els.selectionCount.textContent = state.selectionProgress || (count > downloadable
+    ? `${count} selected · ${downloadable} downloadable` : `${count} selected`);
   els.selectAll.textContent = count && count === state.cards.length ? 'Deselect all' : 'Select all';
   els.selectAll.disabled = busy || !state.cards.length;
-  for (const control of [els.downloadSelected, els.deleteSelected, els.downloadFormat]) {
-    control.disabled = busy || !count;
-  }
+  els.deleteSelected.disabled = busy || !count;
+  els.downloadFormat.disabled = els.downloadSelected.disabled = busy || !downloadable;
+  els.downloadSelected.title = count && !downloadable ? 'Choose a print type on a selected card to download it' : 'Download images';
   for (const tile of els.cardsGrid.children) {
     const checkbox = tile.querySelector('.card-checkbox');
     checkbox.checked = state.selectedCards.has(tile.dataset.cardId);
     checkbox.disabled = busy;
+    tile.querySelector('.print-select').disabled = busy;
     tile.querySelector('.card-thumb-btn').inert = selecting;
     tile.querySelector('.card-meta').inert = selecting;
   }
+}
+
+function updateEditorExport(printType) {
+  const eligible = state.appInfo?.printTypes.some((type) => type.id === printType);
+  els.btnEditorExport.disabled = !eligible;
+  els.btnEditorExport.title = eligible
+    ? 'Download a full-resolution PNG to the print type folder'
+    : 'Save the card and choose a print type in the library to export PNG';
 }
 
 function toggleSelectionMode() {
@@ -385,6 +400,8 @@ function renderCards() {
   els.cardsGrid.innerHTML = state.cards
     .map((card) => {
       const title = escapeHtml(card.displayTitle);
+      const types = state.appInfo.printTypes;
+      const assigned = types.find((type) => type.id === card.printType);
       const thumbHtml = card.hasThumb
         ? `<img class="card-thumb-img" src="${apiUrl}/thumbs/${encodeURIComponent(card.thumbFile)}?t=${encodeURIComponent(card.updatedAt)}" alt="${title}" loading="lazy" />`
         : `
@@ -403,6 +420,13 @@ function renderCards() {
 
       return `
         <article class="card-tile" data-card-id="${escapeHtml(card.id)}">
+          <label class="print-badge" data-type="${assigned?.id || ''}" title="Print type · ${assigned?.label || 'Unassigned'}">
+            <span aria-hidden="true">${assigned?.badge || 'Type'}</span>
+            <select class="print-select" aria-label="Print type for ${title}">
+              <option value="">Unassigned</option>
+              ${types.map((type) => `<option value="${type.id}" ${type === assigned ? 'selected' : ''}>${type.badge} · ${type.label}</option>`).join('')}
+            </select>
+          </label>
           <label class="card-pick">
             <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${title}" />
           </label>
@@ -713,6 +737,11 @@ els.cardsGrid.addEventListener('change', (e) => {
   renderSelection();
 });
 
+api.onSelectForDownload(async () => {
+  await switchView('library');
+  if (!state.selectionMode && state.cards.length) toggleSelectionMode();
+});
+
 api.onDownloadProgress(({ current, total }) => {
   state.selectionProgress = `Downloading card ${current} of ${total}…`;
   els.selectionCount.textContent = state.selectionProgress;
@@ -736,12 +765,12 @@ async function runSelectionAction(action) {
       const result = await api.downloadCardImages(ids, els.downloadFormat.value);
       if (result.canceled) return;
       for (const id of result.savedIds) state.selectedCards.delete(id);
-      if (result.failedCount) {
-        showToast(`Downloaded ${result.savedIds.length} of ${ids.length} cards. ${result.failedCount} failed.`, 6000);
-      } else {
-        showToast(`Downloaded ${cardsLabel} to ${result.directory}`, 5000);
-        state.selectionMode = false;
-      }
+      const saved = result.savedIds.length;
+      const messages = [`Downloaded ${saved} ${saved === 1 ? 'image' : 'images'}${saved ? ' to ' + result.directory : ''}.`];
+      if (result.skippedCount) messages.push(`Skipped ${result.skippedCount} without a print type.`);
+      if (result.failedCount) messages.push(`${result.failedCount} failed.`);
+      showToast(messages.join(' '), 6000);
+      if (!state.selectedCards.size) state.selectionMode = false;
     }
   } catch (err) {
     showToast(err.message || 'Could not complete the selection action', 6000);
@@ -755,6 +784,55 @@ async function runSelectionAction(action) {
 
 els.downloadSelected.addEventListener('click', () => runSelectionAction('download'));
 els.deleteSelected.addEventListener('click', () => runSelectionAction('delete'));
+
+els.cardsGrid.addEventListener('change', async (e) => {
+  const select = e.target.closest('.print-select');
+  if (!select) return;
+  const id = select.closest('.card-tile').dataset.cardId;
+  const value = select.value;
+  try {
+    await api.setPrintType(id, value);
+    const card = state.cards.find((item) => item.id === id);
+    if (!card) return;
+    card.printType = value;
+    if (id === state.activeCardId) updateEditorExport(value);
+    const badge = select.closest('.print-badge');
+    const type = state.appInfo.printTypes.find((item) => item.id === value);
+    badge.dataset.type = value;
+    badge.title = `Print type · ${type?.label || 'Unassigned'}`;
+    badge.querySelector('span').textContent = type?.badge || 'Type';
+    renderSelection();
+  } catch (err) {
+    showToast(err.message || 'Could not save the print type', 5000);
+    await refreshData();
+  }
+});
+
+document.getElementById('btn-settings').addEventListener('click', async () => {
+  const location = document.getElementById('download-location');
+  els.settingsDialog.showModal();
+  document.getElementById('settings-error').textContent = '';
+  try {
+    location.textContent = (await api.getAppInfo()).downloadDirectory || 'Choose a folder before your first download.';
+  } catch (err) {
+    document.getElementById('settings-error').textContent = err.message;
+  }
+});
+
+document.getElementById('choose-download-directory').addEventListener('click', async (e) => {
+  const button = e.currentTarget;
+  const error = document.getElementById('settings-error');
+  button.disabled = true;
+  error.textContent = '';
+  try {
+    const directory = await api.chooseDownloadDirectory();
+    if (directory) document.getElementById('download-location').textContent = directory;
+  } catch (err) {
+    error.textContent = `Could not use this folder. ${err.message}`;
+  } finally {
+    button.disabled = false;
+  }
+});
 
 els.cardsGrid.addEventListener('click', async (e) => {
   if (state.selectionMode) return;
@@ -908,7 +986,7 @@ document.getElementById('btn-editor-save').addEventListener('click', async () =>
   }
 });
 
-document.getElementById('btn-editor-export-png').addEventListener('click', async () => {
+els.btnEditorExport.addEventListener('click', async () => {
   try {
     const res = await api.exportPngFromEditor();
     if (res?.exported) {
@@ -1032,7 +1110,7 @@ window.addEventListener(
 );
 
 document.addEventListener('keydown', (e) => {
-  if (els.detailsDialog.open) return;
+  if (els.detailsDialog.open || els.settingsDialog.open) return;
   if (e.key === 'Escape') {
     if (state.view === 'library' && state.selectionMode && !state.selectionBusy && !state.modalOpenCount && !state.openBatchMenuId) {
       toggleSelectionMode();
@@ -1083,8 +1161,9 @@ api.onLibraryChanged(() => {
   refreshData();
 });
 
-api.onEditorCardChanged(({ cardId, title }) => {
+api.onEditorCardChanged(({ cardId, title, printType }) => {
   state.activeCardId = cardId;
+  updateEditorExport(printType);
   state.activeCardTitle = title || '';
   if (cardId && title) {
     els.activeCardPill.textContent = title;

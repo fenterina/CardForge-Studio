@@ -27,11 +27,18 @@ contextBridge.exposeInMainWorld('cardForge', {
   getCard: (id) => ipcRenderer.invoke('cards:get', id),
   createCard: (spec) => ipcRenderer.invoke('cards:create', spec),
   updateCard: (id, patch) => ipcRenderer.invoke('cards:update', id, patch),
+  setPrintType: (id, value) => ipcRenderer.invoke('cards:setPrintType', id, value),
   duplicateCard: (id, targetBatchId) => ipcRenderer.invoke('cards:duplicate', id, targetBatchId),
   deleteCard: (id) => ipcRenderer.invoke('cards:delete', id),
   deleteCards: (ids, batchId) => ipcRenderer.invoke('cards:deleteSelected', ids, batchId),
 
   // File pickers & Import/Export
+  onSelectForDownload: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('library:selectForDownload', listener);
+    return () => ipcRenderer.removeListener('library:selectForDownload', listener);
+  },
+  chooseDownloadDirectory: () => ipcRenderer.invoke('settings:chooseDownloadDirectory'),
   pickArtFile: () => ipcRenderer.invoke('dialog:pickArt'),
   importCardConjurer: (batchId) => ipcRenderer.invoke('dialog:importCardConjurer', batchId),
   exportBatchBundle: (batchId) => ipcRenderer.invoke('dialog:exportBatchBundle', batchId),

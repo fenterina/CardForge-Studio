@@ -3,8 +3,9 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { LibraryStore, safeFileName, getDisplayTitle } = require('./libraryStore');
-const { downloadCardImages } = require('./cardImageExport');
 const { syncNicknameLayout } = require('./nicknameLayout');
+const { downloadCardImages, writeCardImage } = require('./cardImageExport');
+const { printTypes, printFolder, prepareDownloadDirectory } = require('./printTypes');
 const { startLocalApi, DEFAULT_PORT } = require('./localApi');
 
 const TOPBAR_HEIGHT = 38;
@@ -503,7 +504,7 @@ async function captureEditorSnapshot(maxThumbWidth = 420) {
   `);
 }
 
-async function captureFullResPng() {
+async function captureEditorImage(format) {
   await waitForEditorReady();
   return editorView.webContents.executeJavaScript(`
     (async () => {
@@ -514,7 +515,7 @@ async function captureFullResPng() {
       const title = (window.card && window.card.text && window.card.text.title && window.card.text.title.text) || 'card';
       return {
         title,
-        dataUrl: window.cardCanvas.toDataURL('image/png'),
+        dataUrl: window.cardCanvas.toDataURL(${JSON.stringify('image/' + format)}, 0.95),
       };
     })()
   `);
@@ -528,6 +529,7 @@ async function openCardInEditor(cardId) {
   setEditorVisible(true);
   mainWindow?.webContents.send('editor:cardChanged', {
     cardId: card.id,
+    printType: card.printType,
     title: card.displayTitle,
     batchId: card.batchId,
     status: card.status,
@@ -1042,6 +1044,8 @@ function registerIpc() {
     name: 'CardForge Studio',
     version: app.getVersion(),
     libraryDir: store.rootDir,
+    printTypes,
+    downloadDirectory: store.getSettings().downloadDirectory || '',
     apiUrl: `http://127.0.0.1:${apiPort}`,
     activeCardId,
     editorReady,
@@ -1081,6 +1085,7 @@ function registerIpc() {
   ipcMain.handle('cards:get', (_e, id) => store.getCard(id));
   ipcMain.handle('cards:create', (_e, spec) => store.createCard(spec));
   ipcMain.handle('cards:update', (_e, id, patch) => store.updateCard(id, patch));
+  ipcMain.handle('cards:setPrintType', (_e, id, value) => store.setPrintType(id, value));
   ipcMain.handle('cards:duplicate', (_e, id, targetBatchId) => store.duplicateCard(id, targetBatchId));
   const deleteSelectedCards = (ids, batchId) => {
     const result = store.deleteCards(ids, batchId);
@@ -1097,24 +1102,41 @@ function registerIpc() {
   ipcMain.handle('cards:deleteSelected', (_e, ids, batchId) => deleteSelectedCards(ids, batchId));
 
   // Dialogs
+  async function chooseDownloadDirectory() {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose a card download folder',
+      defaultPath: store.getSettings().downloadDirectory || app.getPath('downloads'),
+      properties: ['openDirectory', 'createDirectory'],
+      buttonLabel: 'Use this folder',
+    });
+    if (canceled || !filePaths.length) return null;
+    const directory = await prepareDownloadDirectory(filePaths[0]);
+    store.saveSettings({ downloadDirectory: directory });
+    return directory;
+  }
+
+  function resolveDownloadDirectory() {
+    const saved = store.getSettings().downloadDirectory;
+    return saved ? prepareDownloadDirectory(saved) : chooseDownloadDirectory();
+  }
+
+  ipcMain.handle('settings:chooseDownloadDirectory', chooseDownloadDirectory);
   let downloading = false;
   ipcMain.handle('dialog:downloadCardImages', async (_e, ids, format) => {
     if (downloading) throw new Error('A download is already in progress.');
     if (!Array.isArray(ids) || !ids.length) throw new Error('Select at least one card.');
     downloading = true;
     try {
-      const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-        title: 'Download card images to folder',
-        defaultPath: app.getPath('downloads'),
-        properties: ['openDirectory', 'createDirectory'],
-        buttonLabel: 'Save images here',
-      });
-      if (canceled || !filePaths.length) return { canceled: true };
-      const directory = filePaths[0];
-      const selected = [...new Set(ids)];
-      const { savedIds, failures, connectionError } = await downloadCardImages({
+      const cards = new Map(store.readIndex().cards.map((card) => [card.id, card]));
+      const uniqueIds = [...new Set(ids)];
+      const selected = uniqueIds.filter((id) => printFolder(cards.get(id)?.printType));
+      if (!selected.length) return { savedIds: [], skippedCount: uniqueIds.length, failedCount: 0 };
+      const directory = await resolveDownloadDirectory();
+      if (!directory) return { canceled: true };
+      const { savedIds, skippedIds, failures, connectionError } = await downloadCardImages({
         parent: mainWindow, editorUrl: CARDCONJURER_URL, waitForEditorReady,
         directory, ids: selected, format,
+        getMetadata: (id) => store.readIndex().cards.find((card) => card.id === id),
         getCard: (id) => {
           const card = store.getCard(id);
           if (card?.cardData) card.cardData = hydrateArtSource(card.cardData);
@@ -1122,7 +1144,7 @@ function registerIpc() {
         },
         onProgress: (current, total) => mainWindow?.webContents.send('cards:downloadProgress', { current, total }),
       });
-      const failedCount = selected.length - savedIds.length;
+      const failedCount = selected.length - skippedIds.length - savedIds.length;
       if (failedCount && mainWindow) {
         const details = failures.map(({ title, message }) => `${title} — ${message}`);
         if (connectionError) details.push(connectionError);
@@ -1132,7 +1154,7 @@ function registerIpc() {
           detail: details.join('\n'),
         });
       }
-      return { directory, savedIds, failedCount };
+      return { directory, savedIds, failedCount, skippedCount: uniqueIds.length - selected.length + skippedIds.length };
     } finally {
       downloading = false;
     }
@@ -1221,6 +1243,7 @@ function registerIpc() {
     }
     mainWindow?.webContents.send('editor:cardChanged', {
       cardId: saved.id,
+      printType: saved.printType,
       title: saved.displayTitle,
       batchId: saved.batchId,
       status: saved.status,
@@ -1229,30 +1252,45 @@ function registerIpc() {
     return saved;
   });
 
-  ipcMain.handle('editor:exportPng', async () => {
-    const { title, dataUrl } = await captureFullResPng();
-    const libraryTitle = activeCardId && store.getCard(activeCardId)?.libraryTitle;
-    const res = await dialog.showSaveDialog(mainWindow, {
-      title: 'Export High-Res Card PNG',
-      defaultPath: path.join(store.exportsDir, `${safeFileName(getDisplayTitle({ title, libraryTitle }))}.png`),
-      filters: [{ name: 'PNG Image', extensions: ['png'] }],
-    });
-    if (res.canceled || !res.filePath) return { canceled: true };
-    const b64 = dataUrl.replace(/^data:image\/png;base64,/, '');
-    fs.writeFileSync(res.filePath, Buffer.from(b64, 'base64'));
-
-    // Also refresh thumbnail & mark exported if editing a tracked card
-    if (activeCardId && store.getCard(activeCardId)) {
-      try {
-        const snap = await captureEditorSnapshot(420);
-        store.updateCard(activeCardId, {
-          status: 'exported',
-          thumbDataUrl: snap.thumbDataUrl,
-        });
-        mainWindow?.webContents.send('library:changed');
-      } catch {}
+  async function exportEditorImage(format) {
+    const id = activeCardId;
+    const findCard = () => store.readIndex().cards.find((card) => card.id === id);
+    if (!printFolder(findCard()?.printType)) {
+      throw new Error('Save the card to a batch and choose its print type in the library before downloading.');
     }
-    return { exported: true, filePath: res.filePath };
+    const directory = await resolveDownloadDirectory();
+    if (!directory) return { canceled: true };
+    const { title, dataUrl } = await captureEditorImage(format);
+    const card = findCard();
+    const folder = printFolder(card?.printType);
+    if (activeCardId !== id || !folder) throw new Error('The active card or print type changed. Try exporting again.');
+    const prefix = `data:image/${format};base64,`;
+    if (!dataUrl?.startsWith(prefix)) throw new Error('The editor could not encode the card image.');
+    const filePath = await writeCardImage(path.join(directory, folder), getDisplayTitle({ ...card, title }), format === 'jpeg' ? 'jpg' : 'png',
+      Buffer.from(dataUrl.slice(prefix.length), 'base64'));
+    return { exported: true, filePath };
+  }
+
+  ipcMain.handle('editor:exportPng', () => exportEditorImage('png'));
+  ipcMain.on('editor:download', async (event, format) => {
+    if (event.sender !== editorView?.webContents) return;
+    if (format === 'selection') {
+      mainWindow?.webContents.send('library:selectForDownload');
+      return;
+    }
+    if (format !== 'png' && format !== 'jpeg') return;
+    let message;
+    try {
+      const result = await exportEditorImage(format);
+      if (result.canceled) return;
+      message = `Downloaded to ${result.filePath}`;
+    } catch (err) {
+      message = err.message;
+    }
+    if (!event.sender.isDestroyed()) {
+      const escaped = message.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      event.sender.executeJavaScript(`window.notify?.(${JSON.stringify(escaped)}, 5)`).catch(() => {});
+    }
   });
 
   ipcMain.handle('editor:reload', () => {

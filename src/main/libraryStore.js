@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { printFolder } = require('./printTypes');
 const { buildCardData, inferStyleFromVersion } = require('./cardBuilder');
 const { syncNicknameLayout } = require('./nicknameLayout');
 
@@ -190,6 +191,17 @@ class LibraryStore {
   }
 
   // ---- Cards ----
+
+  setPrintType(id, printType) {
+    if (printType !== '' && !printFolder(printType)) throw new Error('Unknown print type.');
+    const index = this.readIndex();
+    const card = index.cards.find((item) => item.id === id);
+    if (!card) throw new Error('Card no longer in the library.');
+    if ((card.printType || '') === printType) return;
+    if (printType) card.printType = printType;
+    else delete card.printType;
+    this.writeIndex(index);
+  }
 
   listCards({ batchId = null, search = '', style = '', status = '', sort = 'updated-desc' } = {}) {
     const idx = this.readIndex();
@@ -542,9 +554,18 @@ class LibraryStore {
   }
 
   saveSettings(patch) {
-    const current = this.getSettings();
+    const file = this.settingsFilePath();
+    const current = fs.existsSync(file)
+      ? JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+      : this.getSettings();
     const next = { ...current, ...patch };
-    fs.writeFileSync(this.settingsFilePath(), JSON.stringify(next, null, 2), 'utf8');
+    const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+      fs.renameSync(tmp, file);
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
     return next;
   }
 

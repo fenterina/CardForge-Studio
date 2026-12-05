@@ -1,7 +1,8 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { BrowserWindow } = require('electron');
-const { safeFileName } = require('./libraryStore');
+const { getDisplayTitle, safeFileName } = require('./libraryStore');
+const { printFolder } = require('./printTypes');
 
 const extensions = new Map([['png', 'png'], ['jpeg', 'jpg'], ['webp', 'webp']]);
 
@@ -100,11 +101,11 @@ async function writeCardImage(directory, title, extension, data) {
       await fs.unlink(filePath);
       throw err;
     }
-    return;
+    return filePath;
   }
 }
 
-async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCard, directory, ids, format, onProgress }) {
+async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCard, getMetadata, directory, ids, format, onProgress }) {
   const extension = extensions.get(format);
   if (!extension) throw new Error('Choose PNG, JPEG, or WebP.');
   const worker = new BrowserWindow({
@@ -113,6 +114,7 @@ async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCa
   });
   worker.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   const savedIds = [];
+  const skippedIds = [];
   const failures = [];
   let connectionError;
   let needsLoad = true;
@@ -142,7 +144,13 @@ async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCa
         const prefix = `data:image/${format};base64,`;
         if (!url?.startsWith(prefix)) throw new Error('The image could not be encoded.');
         needsLoad = false;
-        await writeCardImage(directory, title, extension, Buffer.from(url.slice(prefix.length), 'base64'));
+        const latest = getMetadata(id);
+        const folder = printFolder(latest?.printType);
+        if (!folder) {
+          skippedIds.push(id);
+          continue;
+        }
+        await writeCardImage(path.join(directory, folder), getDisplayTitle(latest), extension, Buffer.from(url.slice(prefix.length), 'base64'));
         savedIds.push(id);
       } catch (err) {
         failures.push({ title, message: err.message });
@@ -151,7 +159,7 @@ async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCa
   } finally {
     if (!worker.isDestroyed()) worker.destroy();
   }
-  return { savedIds, failures, connectionError };
+  return { savedIds, skippedIds, failures, connectionError };
 }
 
-module.exports = { downloadCardImages };
+module.exports = { downloadCardImages, writeCardImage };

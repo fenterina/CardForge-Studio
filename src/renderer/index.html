@@ -115,7 +115,7 @@
           </svg>
           <span>Save to Batch</span>
         </button>
-        <button id="btn-editor-export-png" class="btn btn-secondary" title="Export full high-res PNG">
+        <button id="btn-editor-export-png" class="btn btn-secondary" disabled title="Save the card and choose a print type in the library to export PNG">
           <span>Export PNG</span>
         </button>
       </div>
@@ -164,6 +164,13 @@
         <div id="batch-list" class="batch-list"></div>
 
         <div class="sidebar-footer">
+          <button id="btn-settings" class="sidebar-util" type="button" aria-haspopup="dialog">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M3 6h4m4 0h6M3 14h8m4 0h2" stroke-linecap="round"/>
+              <circle cx="9" cy="6" r="2"/><circle cx="13" cy="14" r="2"/>
+            </svg>
+            <span>Settings</span>
+          </button>
           <button id="btn-open-folder" class="sidebar-util">
             <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
               <path d="M3 5.5A1.5 1.5 0 0 1 4.5 4h3.6l1.6 1.8h5.8A1.5 1.5 0 0 1 17 7.3v7.2a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9z" stroke="currentColor" stroke-width="1.5" />
@@ -413,6 +420,22 @@
       </form>
     </div>
   </div>
+
+  <dialog id="settings-dialog" class="modal-dialog modal-sm" aria-labelledby="settings-heading">
+    <div class="modal-header"><h2 id="settings-heading">Settings</h2></div>
+    <form method="dialog" class="modal-body">
+      <div class="field">
+        <strong>Card download folder</strong>
+        <output id="download-location"></output>
+      </div>
+      <p class="field-hint">Images are sorted into Front, Front-Back, and Holo.</p>
+      <p id="settings-error" class="form-error" role="alert"></p>
+      <div class="modal-footer">
+        <button type="button" id="choose-download-directory" class="btn btn-secondary">Choose folder…</button>
+        <button type="submit" class="btn btn-primary">Done</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="card-details-dialog" class="modal-dialog modal-sm" aria-labelledby="card-details-heading">
     <div class="modal-header">

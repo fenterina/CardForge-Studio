@@ -1,5 +1,22 @@
 const { ipcRenderer } = require('electron');
 
+// Keep CardConjurer's image controls on the same print-type and folder rules as the library.
+window.addEventListener('click', (event) => {
+  const target = event.target.closest?.('[onclick], a[download]');
+  if (!target) return;
+  const handler = target.getAttribute('onclick') || '';
+  const image = target.matches('a[download]') && /^data:image\/(png|jpeg);base64,/.exec(target.href);
+  if (image || handler.includes('bulkDownloadZip(') || target.id === 'downloadAlt') {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (target.id === 'downloadAlt') {
+      document.querySelector('[onclick="downloadCard();"]')?.click();
+    } else {
+      ipcRenderer.send('editor:download', image ? image[1] : 'selection');
+    }
+  }
+}, true);
+
 // Capture Ctrl + Scroll Wheel anywhere in the Card Editor to zoom the editor page
 // (Regular scroll wheel over the card art remains dedicated to zooming the artwork)
 window.addEventListener(
