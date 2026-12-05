@@ -1268,12 +1268,40 @@ function registerIpc(updates) {
 
   ipcMain.handle('editor:openCard', (_e, cardId) => openCardInEditor(cardId));
 
+  let editorSavePending = false;
   ipcMain.handle('editor:saveCurrent', async (_e, opts = {}) => {
-    const snap = await captureEditorSnapshot(420);
+    if (editorSavePending) return null;
+    editorSavePending = true;
+    try {
+      return await saveCurrentCard(opts);
+    } finally {
+      editorSavePending = false;
+    }
+  });
+
+  async function saveCurrentCard(opts) {
     const targetId = opts.cardId || activeCardId;
+    const initialActiveId = activeCardId;
+    const findTarget = () => store.readIndex().cards.find((card) => card.id === targetId);
+    let printType = findTarget()?.printType;
+    if (!printFolder(printType)) {
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'question', title: 'Save to Batch', message: 'Choose a print type for this card',
+        buttons: [...printTypes.map((type) => type.label), 'Cancel'],
+        defaultId: printTypes.length, cancelId: printTypes.length, noLink: true,
+      });
+      printType = printTypes[response]?.id;
+      if (!printType) return null;
+    }
+    const snap = await captureEditorSnapshot(420);
+    const current = findTarget();
+    if (initialActiveId !== activeCardId || (targetId && !current)) {
+      throw new Error('The active card changed. Try saving again.');
+    }
     let saved;
-    if (targetId && store.getCard(targetId)) {
+    if (current) {
       saved = store.updateCard(targetId, {
+        printType: printFolder(current.printType) ? current.printType : printType,
         title: snap.title || undefined,
         cardData: snap.cardData,
         thumbDataUrl: snap.thumbDataUrl,
@@ -1282,6 +1310,7 @@ function registerIpc(updates) {
       });
     } else {
       saved = store.createCard({
+        printType,
         batchId: opts.batchId || null,
         title: snap.title || 'Untitled Card',
         cardData: snap.cardData,
@@ -1299,7 +1328,7 @@ function registerIpc(updates) {
     });
     mainWindow?.webContents.send('library:changed');
     return saved;
-  });
+  }
 
   async function exportEditorImage(format) {
     const id = activeCardId;

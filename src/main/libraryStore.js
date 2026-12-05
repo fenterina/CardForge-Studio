@@ -355,6 +355,11 @@ class LibraryStore {
 
     const now = new Date().toISOString();
 
+    if (patch.printType !== undefined) {
+      if (!printFolder(patch.printType)) throw new Error('Unknown print type.');
+      meta.printType = patch.printType;
+    }
+
     if (patch.artPath && fs.existsSync(patch.artPath)) {
       meta.artFile = this.saveArtFromPath(patch.artPath, patch.title || meta.title);
     } else if (patch.artDataUrl) {

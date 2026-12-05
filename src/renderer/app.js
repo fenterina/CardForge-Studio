@@ -34,7 +34,6 @@ const els = {
   editorActions: document.getElementById('editor-actions'),
   btnEditorUndo: document.getElementById('btn-editor-undo'),
   btnEditorRedo: document.getElementById('btn-editor-redo'),
-  btnEditorExport: document.getElementById('btn-editor-export-png'),
   batchMenu: document.getElementById('batch-menu'),
   btnWinMin: document.getElementById('btn-win-min'),
   btnWinMax: document.getElementById('btn-win-max'),
@@ -213,7 +212,6 @@ async function refreshData() {
     state.selectedCards = new Set(filteredCards.filter((card) => state.selectedCards.has(card.id)).map((card) => card.id));
     state.batches = batches;
     state.cards = filteredCards;
-    updateEditorExport(allCards.find((card) => card.id === state.activeCardId)?.printType);
     els.countAll.textContent = String(allCards.length);
     renderBatches();
     renderCards();
@@ -373,14 +371,6 @@ function renderSelection() {
     tile.querySelector('.card-thumb-btn').inert = selecting;
     tile.querySelector('.card-meta').inert = selecting;
   }
-}
-
-function updateEditorExport(printType) {
-  const eligible = state.appInfo?.printTypes.some((type) => type.id === printType);
-  els.btnEditorExport.disabled = !eligible;
-  els.btnEditorExport.title = eligible
-    ? 'Download a full-resolution PNG to the print type folder'
-    : 'Save the card and choose a print type in the library to export PNG';
 }
 
 function toggleSelectionMode() {
@@ -953,7 +943,6 @@ els.cardsGrid.addEventListener('click', async (e) => {
     const card = state.cards.find((item) => item.id === id);
     if (!card) return;
     card.printType = value;
-    if (id === state.activeCardId) updateEditorExport(value);
     const type = state.appInfo.printTypes.find((item) => item.id === value);
     const label = type?.label || 'Unassigned';
     badge.dataset.type = value;
@@ -1160,20 +1149,9 @@ document.getElementById('btn-editor-save').addEventListener('click', async () =>
   try {
     const targetBatch = state.selectedBatchId === 'all' ? state.batches[0]?.id : state.selectedBatchId;
     const saved = await api.saveFromEditor(state.activeCardId ? {} : { batchId: targetBatch });
-    showToast(`Saved "${saved.displayTitle}" to library`);
+    if (saved) showToast(`Saved "${saved.displayTitle}" to library`);
   } catch (err) {
     showToast(`Save failed: ${err.message}`);
-  }
-});
-
-els.btnEditorExport.addEventListener('click', async () => {
-  try {
-    const res = await api.exportPngFromEditor();
-    if (res?.exported) {
-      showToast(`Exported PNG to ${res.filePath}`);
-    }
-  } catch (err) {
-    showToast(`Export failed: ${err.message}`);
   }
 });
 
@@ -1198,7 +1176,6 @@ async function triggerEditorRedo() {
 els.btnEditorUndo?.addEventListener('click', triggerEditorUndo);
 els.btnEditorRedo?.addEventListener('click', triggerEditorRedo);
 
-document.getElementById('btn-editor-fit-art').addEventListener('click', () => api.fitEditorArt());
 document.getElementById('btn-editor-reload').addEventListener('click', () => api.reloadEditor());
 document.getElementById('btn-editor-blank').addEventListener('click', () => api.resetEditorBlank());
 
@@ -1352,9 +1329,8 @@ api.onLibraryChanged(() => {
   refreshData();
 });
 
-api.onEditorCardChanged(({ cardId, title, printType }) => {
+api.onEditorCardChanged(({ cardId, title }) => {
   state.activeCardId = cardId;
-  updateEditorExport(printType);
   state.activeCardTitle = title || '';
   if (cardId && title) {
     els.activeCardPill.textContent = title;
