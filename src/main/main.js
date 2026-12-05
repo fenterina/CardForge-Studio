@@ -6,7 +6,8 @@ const { pathToFileURL } = require('node:url');
 const { AppUpdates } = require('./appUpdates');
 const { LibraryStore, safeFileName, getDisplayTitle } = require('./libraryStore');
 const { syncNicknameLayout } = require('./nicknameLayout');
-const { alignTypeLine } = require('./typeLineLayout');
+const { fitNewArt } = require('./fitNewArt');
+const { alignFrameLayout, frameLayouts } = require('./frameLayout');
 const { downloadCardImages, writeCardImage } = require('./cardImageExport');
 const { printTypes, printFolder, prepareDownloadDirectory } = require('./printTypes');
 const { startLocalApi, DEFAULT_PORT } = require('./localApi');
@@ -610,6 +611,7 @@ async function openCardInEditor(cardId) {
             }
           }
 
+          await (${fitNewArt.toString()})();
           setTimeout(() => {
             if (window.__cfLoadSeq !== loadSeq) return;
             try {
@@ -994,9 +996,34 @@ function createWindow() {
           const drawText = window.drawText;
           if (typeof drawText !== 'function' || drawText.__cfNicknameLayout) return;
           const syncLayout = ${syncNicknameLayout.toString()};
-          const alignType = ${alignTypeLine.toString()};
+          const frameLayouts = ${JSON.stringify(frameLayouts)};
+          const alignLayout = ${alignFrameLayout.toString()};
+          const drawFrames = window.drawFrames;
+          if (typeof drawFrames === 'function' && !drawFrames.cfFrameLayout) {
+            window.drawFrames = function (...args) {
+              const card = window.card;
+              const { type, rules } = card?.text || {};
+              const typeY = type?.y, rulesY = rules?.y, rulesHeight = rules?.height;
+              alignLayout(card);
+              if (typeY !== type?.y || rulesY !== rules?.y || rulesHeight !== rules?.height) {
+                window.drawTextBuffer();
+              }
+              return drawFrames.apply(this, args);
+            };
+            window.drawFrames.cfFrameLayout = true;
+          }
+          const originalFit = window.autoFitArt;
+          if (typeof originalFit === 'function' && !originalFit.cfFrameLayout) {
+            window.autoFitArt = function (...args) {
+              alignLayout(window.card);
+              return originalFit.apply(this, args);
+            };
+            window.autoFitArt.cfFrameLayout = true;
+          }
+          const autoFit = document.getElementById('art-update-autofit');
+          if (autoFit) autoFit.checked = localStorage.getItem('autoFit') !== 'false';
           window.drawText = function (...args) {
-            alignType(window.card);
+            alignLayout(window.card);
             syncLayout(window.card?.text);
             return drawText.apply(this, args);
           };

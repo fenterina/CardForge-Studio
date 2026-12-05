@@ -4,10 +4,12 @@ const { BrowserWindow } = require('electron');
 const { getDisplayTitle, safeFileName } = require('./libraryStore');
 const { printFolder } = require('./printTypes');
 
+const { fitNewArt } = require('./fitNewArt');
+
 const extensions = new Map([['png', 'png'], ['jpeg', 'jpg'], ['webp', 'webp']]);
 
 // This function runs in the isolated CardConjurer page.
-async function renderCardImage(payload, format, showCollectorInfo) {
+async function renderCardImage(payload, format, showCollectorInfo, fitNewArt) {
   const key = '__cardforge_download__';
   const inlineImages = new Map();
   const { ImageLoadTracker, FontLoadTracker } = window;
@@ -32,6 +34,7 @@ async function renderCardImage(payload, format, showCollectorInfo) {
       localStorage.setItem(key, JSON.stringify(payload, (_key, value) => inlineImages.get(value) || value));
     }
     await window.loadCard(key);
+    await fitNewArt();
     const frameImages = window.card.frames.flatMap((frame) => [frame.image, ...frame.masks.map((mask) => mask.image)]);
     await Promise.all(frameImages.map((image) => image.decode()));
     await window.drawText();
@@ -141,7 +144,7 @@ async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCa
         if (!card?.cardData) throw new Error('Saved card data is missing.');
         title = card.displayTitle;
         const payload = JSON.stringify(JSON.stringify(card.cardData));
-        const script = `(${renderCardImage})(JSON.parse(${payload}), ${JSON.stringify(format)}, ${Boolean(showCollectorInfo)})`;
+        const script = `(${renderCardImage})(JSON.parse(${payload}), ${JSON.stringify(format)}, ${Boolean(showCollectorInfo)}, ${fitNewArt})`;
         needsLoad = true; // Discard a partially loaded or timed-out render before the next card.
         const url = await withTimeout(worker.webContents.executeJavaScript(script), 'Timed out rendering the card.');
         const prefix = `data:image/${format};base64,`;

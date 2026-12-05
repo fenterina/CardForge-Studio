@@ -1,3 +1,5 @@
+const { frameLayouts } = require('./frameLayout');
+
 const COLOR_NAMES = {
   W: 'White',
   U: 'Blue',
@@ -126,14 +128,10 @@ function buildCardData(spec) {
     style === 'fullart' ? 'promoOpenHouse' :
     'm15Regular';
 
-  const artBounds =
-    style === 'borderless' ? { x: 0, y: 0, width: 1, height: 0.9224 } :
-    style === 'fullart' ? { x: 0.0614, y: 0.1124, width: 0.8774, height: 0.8086 } :
-    { x: 0.0767, y: 0.1129, width: 0.8476, height: 0.4429 };
+  const layout = frameLayouts[style] || frameLayouts.standard;
+  const artBounds = { ...layout.art };
 
-  const setSymbolBounds = isPromo
-    ? { x: 0.9213, y: 0.6743, width: 0.12, height: 0.0410, vertical: 'center', horizontal: 'right' }
-    : { x: 0.9213, y: 0.5910, width: 0.12, height: 0.0410, vertical: 'center', horizontal: 'right' };
+  const setSymbolBounds = { x: 0.9213, y: layout.symbolY, width: 0.12, height: 0.0410, vertical: 'center', horizontal: 'right' };
 
   const watermarkBounds = isPromo
     ? { x: 0.5, y: 0.8177, width: 0.75, height: 0.1472 }
@@ -179,7 +177,7 @@ function buildCardData(spec) {
       name: 'Type',
       text: spec.type ?? 'Legendary Creature — Human',
       x: 0.0854,
-      y: isPromo ? 0.65 : 0.5664,
+      y: layout.typeY,
       width: 0.8292,
       height: 0.0543,
       oneLine: true,
@@ -191,9 +189,9 @@ function buildCardData(spec) {
       name: 'Rules Text',
       text: rulesText,
       x: 0.086,
-      y: isPromo ? 0.7143 : 0.6303,
+      y: layout.rulesY,
       width: 0.828,
-      height: isPromo ? 0.2048 : 0.2875,
+      height: layout.rulesHeight,
       size: 0.0362,
       ...(isPromo ? { color: 'white', shadowX: 0.0014, shadowY: 0.001 } : {}),
     },
@@ -284,6 +282,8 @@ function buildCardData(spec) {
     frames: buildFrames(spec),
     artSource: spec.artSource || '/img/blank.png',
     artBounds,
+    ...(spec.artSource && spec.artSource !== '/img/blank.png' &&
+      [spec.artX, spec.artY, spec.artZoom, spec.artRotate].every(v => v == null) ? { cfFitNewArt: true } : {}),
     artX: spec.artX ?? 0,
     artY: spec.artY ?? 0,
     artZoom: spec.artZoom ?? 1,
