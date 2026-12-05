@@ -1255,6 +1255,52 @@ api.onEditorHistoryState((history) => {
 });
 
 // Custom window controls
+const updateButton = document.getElementById('btn-update');
+const settingsUpdateButton = document.getElementById('settings-update-action');
+
+function renderUpdateState({ phase, version, percent, portable }) {
+  const controls = {
+    idle: ['Check for updates', 'check', 'Checks automatically while the app is open.'],
+    checking: ['Checking…', '', 'Checking GitHub for updates…'],
+    current: ['Check for updates', 'check', 'You’re up to date.'],
+    'check-failed': ['Check again', 'check', 'Couldn’t reach the update feed. Try again later.'],
+    available: portable
+      ? ['View update', 'release', `Version ${version} is available on GitHub for the portable edition.`]
+      : ['Update', 'download', `Version ${version} is available to download.`],
+    downloading: [`${percent}%`, '', `Downloading version ${version} · ${percent}%`],
+    'download-failed': ['Retry update', 'download', 'Download failed. Try again when you’re connected.'],
+    ready: ['Restart to update', 'install', `Version ${version} is ready. Save your work before restarting.`],
+    confirming: ['Restart to update', '', `Version ${version} is ready to install.`],
+    installing: ['Restarting…', '', `Installing version ${version}.`],
+    'install-failed': ['Retry install', 'install', 'Couldn’t start the installer. Try again.'],
+  };
+  const control = controls[phase];
+  document.getElementById('settings-updates').hidden = !control;
+  updateButton.hidden = !version || phase === 'checking' || !control;
+  if (!control) return;
+  const [label, action, description] = control;
+  for (const button of [updateButton, settingsUpdateButton]) {
+    button.disabled = !action;
+    button.dataset.updateAction = action;
+    button.title = description;
+  }
+  updateButton.querySelector('span').textContent = label;
+  updateButton.setAttribute('aria-label', `${label}. ${description}`);
+  settingsUpdateButton.textContent = label;
+  document.getElementById('update-status').textContent = description;
+}
+
+api.onUpdateState(renderUpdateState);
+for (const button of [updateButton, settingsUpdateButton]) {
+  button.addEventListener('click', async () => {
+    try {
+      await api.updateAction(button.dataset.updateAction);
+    } catch (error) {
+      showToast(error.message || 'Could not complete the update.', 5000);
+    }
+  });
+}
+
 function syncWindowMaxIcon(isMax) {
   if (els.iconWinMax) els.iconWinMax.hidden = Boolean(isMax);
   if (els.iconWinRestore) els.iconWinRestore.hidden = !isMax;
@@ -1275,6 +1321,8 @@ api.onWindowMaximizedChanged(syncWindowMaxIcon);
 // Bootstrap
 (async () => {
   state.appInfo = await api.getAppInfo();
+  document.getElementById('update-version').textContent = `CardForge Studio ${state.appInfo.version}`;
+  renderUpdateState(await api.updateAction('state'));
   const [zoom, isMax, history] = await Promise.all([
     api.getEditorZoom(),
     api.isWindowMaximized(),

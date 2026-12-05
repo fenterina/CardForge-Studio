@@ -2,6 +2,8 @@ const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativ
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
+const { pathToFileURL } = require('node:url');
+const { AppUpdates } = require('./appUpdates');
 const { LibraryStore, safeFileName, getDisplayTitle } = require('./libraryStore');
 const { syncNicknameLayout } = require('./nicknameLayout');
 const { downloadCardImages, writeCardImage } = require('./cardImageExport');
@@ -13,6 +15,7 @@ const BROWSER_TABS_HEIGHT = 34;
 const BROWSER_BAR_HEIGHT = 38;
 const CARDCONJURER_URL = 'https://cardconjurer.app/';
 const DEFAULT_NEW_TAB_URL = 'https://www.google.com/';
+const updateRepository = { provider: 'github', owner: 'fenterina', repo: 'CardForge-Studio' };
 const MIN_EDITOR_ZOOM = 0.35;
 const MAX_EDITOR_ZOOM = 2.0;
 const EDITOR_ZOOM_STEP = 0.05;
@@ -1039,7 +1042,7 @@ function createWindow() {
   });
 }
 
-function registerIpc() {
+function registerIpc(updates) {
   ipcMain.handle('app:info', () => ({
     name: 'CardForge Studio',
     version: app.getVersion(),
@@ -1053,6 +1056,30 @@ function registerIpc() {
 
   ipcMain.handle('app:openExternal', (_e, url) => shell.openExternal(url));
   ipcMain.handle('app:openLibraryFolder', () => shell.openPath(store.rootDir));
+
+  const workspaceUrl = pathToFileURL(path.join(__dirname, '..', 'renderer', 'index.html')).href;
+  ipcMain.handle('updates:action', async (event, action) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame ||
+        event.senderFrame.url !== workspaceUrl) throw new Error('Updates are available from the workspace.');
+    if (action === 'check') await updates.check();
+    if (action === 'download') await updates.download();
+    if (action === 'release' && updates.state.portable && updates.state.phase === 'available') {
+      await shell.openExternal(`https://github.com/${updateRepository.owner}/${updateRepository.repo}/releases/tag/v${encodeURIComponent(updates.state.version)}`);
+    }
+    if (action === 'install') {
+      if (downloading) throw new Error('Wait for the card download to finish before restarting.');
+      await updates.install(async () => {
+        const { response } = await dialog.showMessageBox(mainWindow, {
+          type: 'question', title: 'Update CardForge Studio',
+          message: `Restart and install CardForge Studio ${updates.state.version}?`,
+          detail: 'Save any card you’re editing before restarting. Your library and settings stay in place.',
+          buttons: ['Later', 'Restart and update'], defaultId: 0, cancelId: 0,
+        });
+        return response === 1 && !downloading;
+      });
+    }
+    return updates.state;
+  });
 
   // Custom Window Controls
   ipcMain.handle('window:minimize', () => {
@@ -1458,8 +1485,21 @@ app.whenReady().then(async () => {
   apiPort = started.port;
 
   writePointerFile(libraryDir, apiPort);
-  registerIpc();
+  const updater = app.isPackaged && process.platform === 'win32' ? require('electron-updater').autoUpdater : null;
+  const portable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR);
+  // A portable-only electron-builder run omits app-update.yml.
+  if (updater && portable) updater.setFeedURL(updateRepository);
+  const updates = new AppUpdates(updater, portable, (state) => mainWindow?.webContents.send('updates:state', state));
+  registerIpc(updates);
   createWindow();
+  if (updater) {
+    const firstCheck = setTimeout(() => updates.check(), 4000);
+    const periodicCheck = setInterval(() => updates.check(), 4 * 60 * 60 * 1000);
+    app.once('before-quit', () => {
+      clearTimeout(firstCheck);
+      clearInterval(periodicCheck);
+    });
+  }
 });
 
 app.on('window-all-closed', () => {

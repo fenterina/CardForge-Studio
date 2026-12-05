@@ -2,6 +2,12 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('cardForge', {
   getAppInfo: () => ipcRenderer.invoke('app:info'),
+  updateAction: (action) => ipcRenderer.invoke('updates:action', action),
+  onUpdateState: (cb) => {
+    const listener = (_evt, state) => cb(state);
+    ipcRenderer.on('updates:state', listener);
+    return () => ipcRenderer.removeListener('updates:state', listener);
+  },
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   openLibraryFolder: () => ipcRenderer.invoke('app:openLibraryFolder'),
 

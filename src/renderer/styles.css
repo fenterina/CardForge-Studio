@@ -131,6 +131,31 @@ textarea:focus-visible {
 }
 
 /* ---- Custom Rounded Window Controls ---- */
+.btn.update-button {
+  color: #c0f4db;
+  background: #19372e;
+  border-color: #326952;
+  font-variant-numeric: tabular-nums;
+}
+.btn.update-button:hover:enabled { background: #214837; }
+@media (max-width: 1380px) {
+  .topbar:has(#btn-update:not([hidden])) :is(.active-pill, .brand-name) { display: none; }
+}
+@media (max-width: 1160px) {
+  .topbar:has(#btn-update:not([hidden])) .nav-tab { padding-inline: 6px; }
+  .topbar:has(#btn-update:not([hidden])) .action-group { gap: 3px; }
+  .topbar:has(#btn-update:not([hidden])) .action-group .btn:not(.btn-icon) { padding-inline: 6px; }
+}
+.settings-updates {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-top: 1px solid var(--border-strong);
+  padding-top: 14px;
+}
+#update-status { color: var(--text-secondary); font-size: 12px; }
+
 .window-controls {
   display: inline-flex;
   align-items: center;

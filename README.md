@@ -16,6 +16,14 @@ A Windows desktop app for creating custom trading cards in CardConjurer, organiz
 
 **Prefer the portable edition?** Under **Assets**, download the file ending in `-win-portable.exe` and double-click it to launch. [View release downloads](https://github.com/fenterina/CardForge-Studio/releases/latest)
 
+### Updating CardForge Studio
+
+If you have **v1.0.3 or earlier**, run the latest setup installer once to enable in-app updates. Setup upgrades your existing installation and keeps your library and settings.
+
+Starting with **v1.0.4**, CardForge checks GitHub at startup and every four hours while open. When a newer stable release is available, click **Update** in the title bar to download it. You can continue working during the download. Save any open card, click **Restart to update**, and confirm when you’re ready. To check immediately or see your installed version, open **Settings**.
+
+The portable edition shows **View update** in the title bar. It opens the release page where you can download the newer portable executable. Close the old copy and launch the new one to use the same library.
+
 ---
 
 ## Features
@@ -50,6 +58,12 @@ To build Windows downloads locally, run one of these commands from the project f
 | --- | --- |
 | `npm run build` | Portable executable |
 | `npm run build:installer -- --x64` | Windows x64 setup installer and portable executable |
+
+### Publishing an in-app update
+
+1. Bump the version in `package.json` and `package-lock.json`, then commit and push the release source.
+2. On Windows, run `npm run release:windows` with a GitHub release token in the `GH_TOKEN` environment variable. The command builds the x64 artifacts and uploads them to a draft release in this repository.
+3. Check that the draft contains the setup executable, its `.blockmap`, `latest.yml`, and the portable executable from the same build. Publish it as the latest stable release under the matching `vX.Y.Z` tag. Installed apps discover it on their next check.
 
 ### Local REST API (`http://127.0.0.1:47821`)
 

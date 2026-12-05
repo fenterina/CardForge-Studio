@@ -1,7 +1,7 @@
 {
   "name": "cardforge-studio",
   "productName": "CardForge Studio",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Standalone desktop custom TCG card studio with Canva-style batch library, live CardConjurer editor, and local automation API.",
   "main": "src/main/main.js",
   "author": "YVOCanvas",
@@ -10,9 +10,12 @@
     "start": "electron .",
     "build": "electron-builder --win portable",
     "build:installer": "electron-builder --win nsis portable",
+    "release:windows": "electron-builder --win nsis portable --x64 --publish always",
     "add-card": "node cli/add-card.mjs"
   },
-  "dependencies": {},
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
   "devDependencies": {
     "electron": "^35.2.0",
     "electron-builder": "^25.1.8"
@@ -20,6 +23,12 @@
   "build": {
     "appId": "com.cardforgestudio.app",
     "productName": "CardForge Studio",
+    "publish": {
+      "provider": "github",
+      "owner": "fenterina",
+      "repo": "CardForge-Studio",
+      "releaseType": "draft"
+    },
     "directories": {
       "output": "dist"
     },
