@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { LibraryStore, safeFileName, getDisplayTitle } = require('./libraryStore');
 const { downloadCardImages } = require('./cardImageExport');
+const { syncNicknameLayout } = require('./nicknameLayout');
 const { startLocalApi, DEFAULT_PORT } = require('./localApi');
 
 const TOPBAR_HEIGHT = 38;
@@ -450,6 +451,8 @@ async function captureEditorSnapshot(maxThumbWidth = 420) {
         return '/img/blank.png';
       }
 
+      // Text input schedules a delayed redraw. Flush it before saving the model and preview.
+      await window.drawText();
       const cleanCard = JSON.parse(JSON.stringify(window.card));
       if (Array.isArray(cleanCard.frames)) {
         cleanCard.frames.forEach((f) => {
@@ -503,7 +506,8 @@ async function captureEditorSnapshot(maxThumbWidth = 420) {
 async function captureFullResPng() {
   await waitForEditorReady();
   return editorView.webContents.executeJavaScript(`
-    (() => {
+    (async () => {
+      await window.drawText();
       if (typeof window.drawCard === 'function') {
         try { window.drawCard(); } catch {}
       }
@@ -971,10 +975,22 @@ function createWindow() {
         }
         window.__cfInstallCanvasSafety = patchCanvasSafety;
 
+        function patchNicknameLayout() {
+          const drawText = window.drawText;
+          if (typeof drawText !== 'function' || drawText.__cfNicknameLayout) return;
+          const syncLayout = ${syncNicknameLayout.toString()};
+          window.drawText = function (...args) {
+            syncLayout(window.card?.text);
+            return drawText.apply(this, args);
+          };
+          window.drawText.__cfNicknameLayout = true;
+        }
+
         attachCanvasGestures();
         patchCollectorDefaults();
         patchFileInputs();
         patchCanvasSafety();
+        patchNicknameLayout();
         setTimeout(() => { clearLegacy(); patchCollectorDefaults(); patchCanvasSafety(); }, 600);
         setTimeout(() => { clearLegacy(); patchCollectorDefaults(); patchCanvasSafety(); }, 1800);
         const obs = new MutationObserver(() => {
@@ -982,6 +998,7 @@ function createWindow() {
           clearLegacy();
           patchCollectorDefaults();
           patchCanvasSafety();
+          patchNicknameLayout();
         });
         obs.observe(document.documentElement, { childList: true, subtree: true });
       })();

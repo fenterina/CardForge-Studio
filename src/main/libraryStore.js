@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { buildCardData, inferStyleFromVersion } = require('./cardBuilder');
+const { syncNicknameLayout } = require('./nicknameLayout');
 
 function uid(prefix) {
   return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
@@ -242,6 +243,7 @@ class LibraryStore {
     const file = this.cardFilePath(id);
     if (fs.existsSync(file)) {
       cardData = JSON.parse(fs.readFileSync(file, 'utf8'));
+      syncNicknameLayout(cardData?.text);
     }
     return {
       ...meta,
@@ -271,6 +273,7 @@ class LibraryStore {
     let cardData;
     if (input.cardData && typeof input.cardData === 'object') {
       cardData = JSON.parse(JSON.stringify(input.cardData));
+      syncNicknameLayout(cardData.text);
       if (artFile) {
         cardData.artSource = `local-art://${artFile}`;
       } else if (typeof cardData.artSource === 'string' && cardData.artSource.startsWith('data:image/')) {
@@ -347,6 +350,7 @@ class LibraryStore {
 
     if (patch.cardData && typeof patch.cardData === 'object') {
       const dataCopy = JSON.parse(JSON.stringify(patch.cardData));
+      syncNicknameLayout(dataCopy.text);
       // If editor uploaded a huge data URL directly as artSource, offload it to library/art/
       if (typeof dataCopy.artSource === 'string' && dataCopy.artSource.startsWith('data:image/')) {
         const saved = this.saveArtFromDataUrl(dataCopy.artSource, patch.title || meta.title);
