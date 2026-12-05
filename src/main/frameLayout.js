@@ -16,6 +16,22 @@ function alignFrameLayout(card) {
     const promo = /\/img\/frames\/promo\/(?:openHouse\/[wubrgmalc]|regular\/m15PromoFrame[wubrgmalc])\.png$/i.test(src);
     const standard = /\/img\/frames\/m15\/regular\/m15Frame[wubrgmalc]\.png$/i.test(src);
     if (!promo && !standard) continue;
+    let colorsChanged = false;
+    const borderless = promo && !/openHouse/i.test(src);
+    for (const key of ['title', 'type', 'rules', 'flavor']) {
+      const box = card.text?.[key];
+      if (!box || box.conditionalColor || ![undefined, '', 'black', 'white'].includes(box.color)) continue;
+      const white = promo && (key !== 'title' || borderless);
+      if (white && box.color !== 'white') {
+        box.color = 'white';
+        colorsChanged = true;
+      } else if (!white && box.color === 'white' && (promo || box.cfFrameWhite)) {
+        delete box.color;
+        colorsChanged = true;
+      }
+      if (white) box.cfFrameWhite = true;
+      else delete box.cfFrameWhite;
+    }
     const bounds = frame.bounds || {};
     if ((bounds.y || 0) === 0 && (bounds.height ?? 1) === 1) {
       const layout = standard ? frameLayouts.standard : /openHouse/i.test(src) ? frameLayouts.fullart : frameLayouts.borderless;
@@ -34,7 +50,7 @@ function alignFrameLayout(card) {
         if ([0.591, 0.6743].includes(card.setSymbolY)) card.setSymbolY = card.setSymbolBounds.y;
       }
     }
-    return;
+    return colorsChanged;
   }
 }
 

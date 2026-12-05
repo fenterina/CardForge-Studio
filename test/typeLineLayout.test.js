@@ -9,6 +9,7 @@ for (const [style, staleY, expectedY] of [
   test(`aligns stock text, symbol, and artwork bounds to the visible ${style} frame`, () => {
     const card = buildCardData({ style, colors: ['G', 'W'], type: '{outline20}Legendary Creature — Human Couple' });
     const expected = structuredClone(card);
+    alignFrameLayout(expected);
     card.text.type.y = staleY;
     const other = buildCardData({ style: style === 'standard' ? 'fullart' : 'standard' });
     card.text.rules.y = other.text.rules.y;
@@ -28,6 +29,31 @@ for (const [style, staleY, expectedY] of [
     assert.equal(card.artBounds.x, 0.19);
   });
 }
+
+test('text colors follow the visible frame, including rules and flavor, across switches', () => {
+  const card = buildCardData({ style: 'standard', rules: 'Flying', flavor: 'Together.' });
+  const text = card.text.rules.text;
+  card.text.flavor = { text: 'Separate flavor box' };
+  for (const [style, expected] of [
+    ['borderless', ['white', 'white', 'white', 'white']],
+    ['fullart', ['black', 'white', 'white', 'white']],
+    ['standard', ['black', 'black', 'black', 'black']],
+  ]) {
+    card.frames = buildCardData({ style }).frames;
+    alignFrameLayout(card);
+    assert.deepEqual(['title', 'type', 'rules', 'flavor'].map(key => card.text[key].color || 'black'), expected);
+    assert.equal(card.text.rules.text, text);
+  }
+  card.frames = buildCardData({style: 'borderless'}).frames;
+  card.text.rules.color = 'red';
+  alignFrameLayout(card);
+  assert.equal(card.text.rules.color, 'red');
+  const standard = buildCardData({ style: 'standard', rules: '{fontcolorblue}Flying' });
+  standard.text.title.color = 'white';
+  const original = structuredClone(standard.text);
+  alignFrameLayout(standard);
+  assert.deepEqual(standard.text, original);
+});
 
 test('fits newly supplied artwork once and skips cards with explicit positioning', async (t) => {
   const { fitNewArt } = require('../src/main/fitNewArt');

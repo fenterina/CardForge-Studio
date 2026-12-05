@@ -1004,8 +1004,8 @@ function createWindow() {
               const card = window.card;
               const { type, rules } = card?.text || {};
               const typeY = type?.y, rulesY = rules?.y, rulesHeight = rules?.height;
-              alignLayout(card);
-              if (typeY !== type?.y || rulesY !== rules?.y || rulesHeight !== rules?.height) {
+              const colorsChanged = alignLayout(card);
+              if (colorsChanged || typeY !== type?.y || rulesY !== rules?.y || rulesHeight !== rules?.height) {
                 window.drawTextBuffer();
               }
               return drawFrames.apply(this, args);
