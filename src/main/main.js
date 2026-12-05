@@ -1111,6 +1111,7 @@ function registerIpc(updates) {
   ipcMain.handle('cards:list', (_e, filters) => store.listCards(filters));
   ipcMain.handle('cards:get', (_e, id) => store.getCard(id));
   ipcMain.handle('cards:create', (_e, spec) => store.createCard(spec));
+  ipcMain.handle('cards:move', (_e, ids, targetBatchId, sourceBatchId) => store.moveCards(ids, targetBatchId, sourceBatchId));
   ipcMain.handle('cards:update', (_e, id, patch) => store.updateCard(id, patch));
   ipcMain.handle('cards:setPrintType', (_e, id, value) => store.setPrintType(id, value));
   ipcMain.handle('cards:duplicate', (_e, id, targetBatchId) => store.duplicateCard(id, targetBatchId));

@@ -177,7 +177,7 @@ function buildCardData(spec) {
     },
     type: {
       name: 'Type',
-      text: spec.type || 'Legendary Creature — Human',
+      text: spec.type ?? 'Legendary Creature — Human',
       x: 0.0854,
       y: isPromo ? 0.65 : 0.5664,
       width: 0.8292,

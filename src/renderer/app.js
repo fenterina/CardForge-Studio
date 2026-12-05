@@ -72,6 +72,7 @@ const els = {
   filterStatus: document.getElementById('filter-status'),
   sortCards: document.getElementById('sort-cards'),
   selectionBar: document.getElementById('selection-bar'),
+  moveToBatch: document.getElementById('move-to-batch'),
   selectCards: document.getElementById('btn-select-cards'),
   selectAll: document.getElementById('select-all-cards'),
   selectionCount: document.getElementById('selection-count'),
@@ -237,6 +238,7 @@ async function refreshData() {
 
 function renderBatches() {
   els.batchAllBtn.classList.toggle('is-active', state.selectedBatchId === 'all');
+  els.moveToBatch.replaceChildren(new Option('Move to…', ''), ...batchOptions());
 
   els.batchList.innerHTML = state.batches
     .map((b) => {
@@ -357,6 +359,11 @@ function renderSelection() {
   els.selectAll.textContent = count && count === state.cards.length ? 'Deselect all' : 'Select all';
   els.selectAll.disabled = busy || !state.cards.length;
   els.deleteSelected.disabled = busy || !count;
+  const sourceBatches = new Set(state.cards.filter((card) => state.selectedCards.has(card.id)).map((card) => card.batchId));
+  for (const option of els.moveToBatch.options) {
+    option.disabled = !option.value || (sourceBatches.size === 1 && sourceBatches.has(option.value));
+  }
+  els.moveToBatch.disabled = busy || !count || !Array.from(els.moveToBatch.options).some((option) => !option.disabled);
   els.downloadFormat.disabled = els.downloadSelected.disabled = busy || !downloadable;
   els.downloadSelected.title = count && !downloadable ? 'Choose a print type on a selected card to download it' : 'Download images';
   for (const tile of els.cardsGrid.children) {
@@ -428,14 +435,13 @@ function renderCards() {
     .map((card) => {
       const title = escapeHtml(card.displayTitle);
       const thumbHtml = card.hasThumb
-        ? `<img class="card-thumb-img" src="${apiUrl}/thumbs/${encodeURIComponent(card.thumbFile)}?t=${encodeURIComponent(card.updatedAt)}" alt="${title}" loading="lazy" />`
+        ? `<img class="card-thumb-img" draggable="false" src="${apiUrl}/thumbs/${encodeURIComponent(card.thumbFile)}?t=${encodeURIComponent(card.updatedAt)}" alt="${title}" loading="lazy" />`
         : `
           <div class="card-placeholder">
             <div class="placeholder-top">
               <span class="placeholder-title">${title}</span>
               <span class="placeholder-mana">${escapeHtml(card.mana || '')}</span>
             </div>
-            <div class="placeholder-mid">Click to render &amp; edit in Studio</div>
             <div class="placeholder-bottom">
               <span>${escapeHtml(card.type || 'Custom Card')}</span>
               <span>${escapeHtml(card.pt || '')}</span>
@@ -444,7 +450,7 @@ function renderCards() {
         `;
 
       return `
-        <article class="card-tile" data-card-id="${escapeHtml(card.id)}">
+        <article class="card-tile" draggable="true" data-card-id="${escapeHtml(card.id)}">
           ${printPicker(card)}
           <label class="card-pick">
             <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${title}" />
@@ -485,13 +491,8 @@ function renderCards() {
     .join('');
 }
 
-function populateBatchSelect(selectEl) {
-  selectEl.innerHTML = state.batches
-    .map((b) => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name)}</option>`)
-    .join('');
-  if (state.selectedBatchId !== 'all') {
-    selectEl.value = state.selectedBatchId;
-  }
+function batchOptions() {
+  return state.batches.map((batch) => new Option(batch.name, batch.id));
 }
 
 async function openCard(cardId) {
@@ -745,6 +746,98 @@ els.resetFilters.addEventListener('click', () => {
 
 els.selectCards.addEventListener('click', toggleSelectionMode);
 
+async function moveToBatch(ids, targetBatchId, sourceBatchId) {
+  if (!ids.length || !targetBatchId || refreshing || state.selectionBusy) return;
+  state.selectionBusy = true;
+  state.selectionProgress = 'Moving cards…';
+  renderSelection();
+  try {
+    const { count, batchName } = await api.moveCards(ids, targetBatchId, sourceBatchId);
+    for (const id of ids) state.selectedCards.delete(id);
+    if (!state.selectedCards.size) state.selectionMode = false;
+    showToast(count ? `Moved ${count} ${count === 1 ? 'card' : 'cards'} to ${batchName}` : `Already in ${batchName}`);
+  } catch (err) {
+    showToast(err.message || 'Could not move the cards.', 5000);
+  } finally {
+    state.selectionBusy = false;
+    state.selectionProgress = '';
+    await refreshData();
+  }
+}
+
+els.moveToBatch.addEventListener('change', () => {
+  const target = els.moveToBatch.value;
+  els.moveToBatch.value = '';
+  moveToBatch([...state.selectedCards], target, state.selectedBatchId);
+});
+
+const cardDragType = 'application/x-cardforge-cards';
+let draggedCards = null;
+let dropRow = null;
+
+function highlightDropRow(row) {
+  if (row === dropRow) return;
+  dropRow?.classList.remove('is-drop-target');
+  row?.classList.add('is-drop-target');
+  dropRow = row;
+}
+
+function endCardDrag() {
+  draggedCards = null;
+  highlightDropRow(null);
+  els.viewLibrary.classList.remove('is-dragging');
+}
+
+els.cardsGrid.addEventListener('pointerdown', (e) => {
+  const tile = e.target.closest('.card-tile');
+  if (!tile) return;
+  const control = e.target.closest('button, select, input');
+  tile.draggable = !control || control.matches('.card-thumb-btn, .card-checkbox');
+});
+
+els.cardsGrid.addEventListener('dragstart', (e) => {
+  const tile = e.target.closest('.card-tile');
+  if (!tile || !tile.draggable || refreshing || state.selectionBusy) {
+    e.preventDefault();
+    return;
+  }
+  const id = tile.dataset.cardId;
+  const ids = state.selectionMode && state.selectedCards.has(id) ? [...state.selectedCards] : [id];
+  const selected = new Set(ids);
+  const sources = new Set(state.cards.filter((card) => selected.has(card.id)).map((card) => card.batchId));
+  draggedCards = { ids, sourceBatchId: state.selectedBatchId, sources };
+  e.dataTransfer.setData(cardDragType, JSON.stringify(ids));
+  e.dataTransfer.effectAllowed = 'move';
+  els.viewLibrary.classList.add('is-dragging');
+});
+els.cardsGrid.addEventListener('dragend', endCardDrag);
+
+function destinationRow(e) {
+  if (!draggedCards || refreshing || state.selectionBusy || !e.dataTransfer.types.includes(cardDragType)) return null;
+  const row = e.target.closest('[data-batch-row]');
+  if (!row || (draggedCards.sources.size === 1 && draggedCards.sources.has(row.dataset.batchRow))) return null;
+  return row;
+}
+
+els.batchList.addEventListener('dragover', (e) => {
+  const row = destinationRow(e);
+  highlightDropRow(row);
+  if (!row) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+});
+els.batchList.addEventListener('dragleave', (e) => {
+  if (!dropRow?.contains(e.relatedTarget)) highlightDropRow(null);
+});
+els.batchList.addEventListener('drop', (e) => {
+  const row = destinationRow(e);
+  if (!row) return;
+  e.preventDefault();
+  const { ids, sourceBatchId } = draggedCards;
+  endCardDrag();
+  moveToBatch(ids, row.dataset.batchRow, sourceBatchId);
+});
+
 els.selectAll.addEventListener('click', () => {
   const allSelected = state.selectedCards.size === state.cards.length;
   state.selectedCards = new Set(allSelected ? [] : state.cards.map((card) => card.id));
@@ -981,9 +1074,27 @@ els.detailsForm.addEventListener('submit', async (e) => {
 function openNewCardModal() {
   els.formNewCard.reset();
   els.newCardArtPath.value = '';
-  populateBatchSelect(els.newCardBatch);
+  els.newCardBatch.replaceChildren(...batchOptions(), new Option('Create new batch…', 'new'));
+  if (state.selectedBatchId !== 'all') els.newCardBatch.value = state.selectedBatchId;
+  els.formNewCard.elements.printType.replaceChildren(new Option('Unassigned', ''),
+    ...state.appInfo.printTypes.map((type) => new Option(`${type.badge} · ${type.label}`, type.id)));
+  updateNewBatchField();
   openModal('modal-new-card');
 }
+
+function updateNewBatchField() {
+  const input = els.formNewCard.elements.newBatchName;
+  const creating = els.newCardBatch.value === 'new';
+  input.disabled = !creating;
+  input.closest('label').hidden = !creating;
+  input.setCustomValidity('');
+}
+
+els.newCardBatch.addEventListener('change', () => {
+  updateNewBatchField();
+  if (els.newCardBatch.value === 'new') els.formNewCard.elements.newBatchName.focus();
+});
+els.formNewCard.elements.newBatchName.addEventListener('input', (e) => e.target.setCustomValidity(''));
 
 document.getElementById('btn-new-card').addEventListener('click', openNewCardModal);
 document.getElementById('btn-empty-new').addEventListener('click', openNewCardModal);
@@ -1036,7 +1147,7 @@ document.getElementById('btn-pick-art').addEventListener('click', async () => {
 document.getElementById('btn-editor-save').addEventListener('click', async () => {
   try {
     const targetBatch = state.selectedBatchId === 'all' ? state.batches[0]?.id : state.selectedBatchId;
-    const saved = await api.saveFromEditor({ batchId: targetBatch });
+    const saved = await api.saveFromEditor(state.activeCardId ? {} : { batchId: targetBatch });
     showToast(`Saved "${saved.displayTitle}" to library`);
   } catch (err) {
     showToast(`Save failed: ${err.message}`);
@@ -1080,25 +1191,27 @@ document.getElementById('btn-editor-reload').addEventListener('click', () => api
 document.getElementById('btn-editor-blank').addEventListener('click', () => api.resetEditorBlank());
 
 // Form submissions
-let openAfterCreate = true;
-els.formNewCard.addEventListener('click', (e) => {
-  const submitBtn = e.target.closest('button[type="submit"]');
-  if (submitBtn && submitBtn.dataset.openAfter !== undefined) {
-    openAfterCreate = submitBtn.dataset.openAfter === 'true';
-  }
-});
-
 els.formNewCard.addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (els.formNewCard.getAttribute('aria-busy') === 'true') return;
   const fd = new FormData(els.formNewCard);
+  const creatingBatch = els.newCardBatch.value === 'new';
+  const newBatchName = String(fd.get('newBatchName') || '').trim();
+  if (creatingBatch && !newBatchName) {
+    els.formNewCard.elements.newBatchName.setCustomValidity('Enter a batch name.');
+    els.formNewCard.reportValidity();
+    return;
+  }
+  const openAfterCreate = e.submitter?.dataset.openAfter !== 'false';
   const primary = fd.get('color') || 'M';
   const secondary = fd.get('secondaryColor') || '';
   const colors = secondary ? [primary, secondary] : [primary];
 
-  const created = await api.createCard({
+  const spec = {
     title: fd.get('title'),
     mana: fd.get('mana'),
-    batchId: fd.get('batchId'),
+    ...(creatingBatch ? { newBatchName } : { batchId: fd.get('batchId') }),
+    printType: fd.get('printType'),
     type: fd.get('type'),
     pt: fd.get('pt'),
     style: fd.get('style'),
@@ -1111,14 +1224,22 @@ els.formNewCard.addEventListener('submit', async (e) => {
     customer: fd.get('customer') || '',
     legendary: fd.get('legendary') === 'on',
     holoStamp: fd.get('holoStamp') === 'on',
-  });
-
-  closeModal('modal-new-card');
-  showToast(`Created "${created.displayTitle}"`);
-  await refreshData();
-
-  if (openAfterCreate) {
-    await openCard(created.id);
+  };
+  const submits = els.formNewCard.querySelectorAll('[type="submit"]');
+  els.formNewCard.setAttribute('aria-busy', 'true');
+  for (const button of submits) button.disabled = true;
+  try {
+    const created = await api.createCard(spec);
+    closeModal('modal-new-card');
+    if (creatingBatch || state.selectedBatchId !== 'all') state.selectedBatchId = created.batchId;
+    showToast(`Created "${created.displayTitle}"`);
+    await refreshData();
+    if (openAfterCreate) await openCard(created.id);
+  } catch (err) {
+    showToast(err.message || 'Could not create the card.', 5000);
+  } finally {
+    els.formNewCard.removeAttribute('aria-busy');
+    for (const button of submits) button.disabled = false;
   }
 });
 

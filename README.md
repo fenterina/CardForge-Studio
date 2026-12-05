@@ -28,6 +28,8 @@ The portable edition shows **View update** in the title bar. It opens the releas
 
 ## Features
 
+- In **New Card**, choose an existing batch or **Create new batch…**, enter its name, and set the **Print Type**. Both **Add to Batch** and **Create & Open in Editor** save those choices. Canceling leaves the batch list as it was.
+- Drag a card onto a batch in the left sidebar to move it. To move several together, click **Select**, pick the cards, then drag any selected card onto the destination batch or choose **Move to…** in the selection bar. The library heading, search, **Filter**, and **Select** stay visible as you scroll.
 - Use the pencil on a card to edit its library title, customer/order reference, and notes. The library hides CardConjurer title styling such as `{outline20}` and `{fontcolorwhite}` while preserving the printed design.
 - Click the print-type badge at the upper right of a card to choose **H** (Holo), **F/B** (Front and back), or **F** (Front). A checkmark shows the current type. Choose **Unassigned** to clear it.
 - Open **Settings → Choose folder** to set your image download location. CardForge creates three folders there, named `Front`, `Front-Back`, and `Holo`. Your first download also offers this choice. Changing the destination affects future downloads.

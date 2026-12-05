@@ -215,7 +215,7 @@
                 <circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.6" />
                 <path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
               </svg>
-              <input id="search-input" type="search" placeholder="Search cards, types, orders..." />
+              <input id="search-input" type="search" aria-label="Search cards, types, and orders" title="Search cards, types, and orders" />
             </div>
 
             <div class="sort-controls">
@@ -275,6 +275,9 @@
       <div id="selection-bar" class="selection-bar" role="group" aria-label="Selected card actions" hidden>
         <button id="select-all-cards" class="btn btn-ghost" type="button">Select all</button>
         <span id="selection-count" role="status" aria-atomic="true">0 selected</span>
+        <select id="move-to-batch" class="select-input" aria-label="Move selected cards to a batch" disabled>
+          <option value="">Move to…</option>
+        </select>
         <select id="download-format" class="select-input" aria-label="Download image format">
           <option value="png">PNG</option>
           <option value="jpeg">JPEG</option>
@@ -323,7 +326,7 @@
         </div>
 
         <form id="form-browser-url" class="browser-url-form">
-          <input id="browser-url-input" type="text" placeholder="Search Google or enter any URL (Canva, Scryfall, Sheets)..." />
+          <input id="browser-url-input" type="text" aria-label="Search or enter a web address" />
         </form>
 
         <button id="btn-browser-external" class="btn btn-ghost btn-icon" title="Open current tab in system browser">
@@ -350,24 +353,31 @@
         <div class="form-grid">
           <label class="field span-2">
             <span>Card Title</span>
-            <input name="title" type="text" required placeholder="e.g. Bosley &amp; Blue, Partners in Paws" />
-          </label>
-          <label class="field">
-            <span>Mana Cost</span>
-            <input name="mana" type="text" placeholder="{2}{g}{w}" />
+            <input name="title" type="text" required />
           </label>
           <label class="field">
             <span>Batch</span>
             <select name="batchId" id="new-card-batch"></select>
           </label>
-
-          <label class="field span-2">
+          <label class="field">
+            <span>Print Type</span>
+            <select name="printType" id="new-card-print-type"></select>
+          </label>
+          <label id="new-batch-name-field" class="field span-4" hidden>
+            <span>New Batch Name</span>
+            <input name="newBatchName" type="text" disabled required />
+          </label>
+          <label class="field">
             <span>Type Line</span>
-            <input name="type" type="text" value="Legendary Creature — Human" />
+            <input name="type" type="text" />
+          </label>
+          <label class="field">
+            <span>Mana Cost</span>
+            <input name="mana" type="text" />
           </label>
           <label class="field">
             <span>Power / Toughness</span>
-            <input name="pt" type="text" placeholder="4/4" />
+            <input name="pt" type="text" />
           </label>
           <label class="field">
             <span>Frame Style</span>
@@ -406,7 +416,7 @@
           </label>
           <label class="field">
             <span>Set Symbol Code</span>
-            <input name="setSymbol" type="text" value="blb" placeholder="blb, m21, war, kld" />
+            <input name="setSymbol" type="text" value="blb" />
           </label>
           <label class="field">
             <span>Collector Artist / Set</span>
@@ -415,25 +425,25 @@
 
           <label class="field span-4">
             <span>Rules Text</span>
-            <textarea name="rules" rows="3" placeholder="Vigilance, lifelink&#10;When this creature enters..."></textarea>
+            <textarea name="rules" rows="3"></textarea>
           </label>
 
           <label class="field span-4">
             <span>Flavor Text</span>
-            <input name="flavor" type="text" placeholder="Short quote in italics at the bottom of the card" />
+            <input name="flavor" type="text" />
           </label>
 
           <div class="field span-3">
             <span>Artwork Image (Optional — can also upload inside Editor)</span>
             <div class="file-picker-row">
-              <input id="new-card-art-path" name="artPath" type="text" readonly placeholder="No artwork selected yet" />
+              <input id="new-card-art-path" name="artPath" type="text" readonly aria-label="Artwork image path" />
               <button type="button" id="btn-pick-art" class="btn btn-ghost">Browse...</button>
             </div>
           </div>
 
           <label class="field">
             <span>Customer / Order Ref</span>
-            <input name="customer" type="text" placeholder="e.g. Order #1042" />
+            <input name="customer" type="text" />
           </label>
         </div>
 
@@ -512,11 +522,11 @@
         <input type="hidden" name="batchId" />
         <label class="field">
           <span>Batch Name</span>
-          <input name="name" type="text" required placeholder="e.g. Batch 12.2.0 — Dec Orders" />
+          <input name="name" type="text" required />
         </label>
         <label class="field">
           <span>Notes (Optional)</span>
-          <input name="description" type="text" placeholder="Holiday rush, dog cards, rush prints..." />
+          <input name="description" type="text" />
         </label>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close-modal="modal-batch">Cancel</button>

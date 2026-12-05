@@ -500,6 +500,12 @@ textarea:focus-visible {
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
+.batch-row.is-drop-target {
+  background: #203857;
+  border-color: #8dbdff;
+  box-shadow: inset 3px 0 var(--accent-text);
+}
+.batch-row.is-drop-target .batch-item { color: var(--text-primary); }
 
 .batch-item {
   flex: 1;
@@ -753,19 +759,25 @@ textarea:focus-visible {
   border-top: 1px solid var(--border-subtle);
   border-left: 1px solid var(--border-subtle);
   border-top-left-radius: var(--radius-md);
-  padding: 20px 26px 36px;
+  padding: 0 26px 36px;
   overflow-y: auto;
   scrollbar-gutter: stable;
   min-width: 0;
 }
 
 .library-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
   gap: 14px;
-  margin-bottom: 20px;
+  margin: 0 -26px 16px;
+  padding: 16px 26px 12px;
+  background: var(--bg-base);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .batch-heading h1 {
@@ -929,7 +941,8 @@ textarea:focus-visible {
 }
 
 .is-selecting .library-main { padding-bottom: 90px; }
-.is-selecting .tile-actions, .is-selecting .placeholder-mid { visibility: hidden; }
+.is-selecting .tile-actions { visibility: hidden; }
+#move-to-batch { max-width: 160px; }
 .is-selecting .status-select { appearance: none; }
 .is-selecting .card-tile:hover { transform: none; }
 .card-pick { display: none; }
@@ -1059,6 +1072,7 @@ textarea:focus-visible {
 }
 
 .card-tile {
+  user-select: none;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1126,12 +1140,7 @@ textarea:focus-visible {
   flex-shrink: 0;
 }
 
-.placeholder-mid {
-  margin: auto 0;
-  text-align: center;
-  color: var(--text-muted);
-  font-size: 12px;
-}
+.is-dragging .thumb-hover-cta { visibility: hidden; }
 
 .placeholder-bottom {
   display: flex;

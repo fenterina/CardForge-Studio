@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('cardForge', {
   listCards: (filters) => ipcRenderer.invoke('cards:list', filters),
   getCard: (id) => ipcRenderer.invoke('cards:get', id),
   createCard: (spec) => ipcRenderer.invoke('cards:create', spec),
+  moveCards: (ids, targetBatchId, sourceBatchId) => ipcRenderer.invoke('cards:move', ids, targetBatchId, sourceBatchId),
   updateCard: (id, patch) => ipcRenderer.invoke('cards:update', id, patch),
   setPrintType: (id, value) => ipcRenderer.invoke('cards:setPrintType', id, value),
   duplicateCard: (id, targetBatchId) => ipcRenderer.invoke('cards:duplicate', id, targetBatchId),

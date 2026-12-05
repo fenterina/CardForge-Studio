@@ -9,6 +9,13 @@ function uid(prefix) {
   return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
 }
 
+function makeBatch(name, description, now) {
+  return {
+    id: uid('batch'), name, description,
+    createdAt: now, updatedAt: now,
+  };
+}
+
 // CardConjurer uses inline styling in the printed title. Only strip styling,
 // so symbols like {W} and literal braces continue to work in library names.
 function getDisplayTitle({ title, libraryTitle }) {
@@ -79,12 +86,8 @@ class LibraryStore {
   }
 
   readIndex() {
-    try {
-      const raw = fs.readFileSync(this.indexFile, 'utf8').replace(/^\uFEFF/, '');
-      return JSON.parse(raw);
-    } catch {
-      return { version: 1, batches: [], cards: [] };
-    }
+    const raw = fs.readFileSync(this.indexFile, 'utf8').replace(/^\uFEFF/, '');
+    return JSON.parse(raw);
   }
 
   writeIndex(index) {
@@ -122,13 +125,7 @@ class LibraryStore {
   createBatch({ name, description = '' }) {
     const idx = this.readIndex();
     const now = new Date().toISOString();
-    const batch = {
-      id: uid('batch'),
-      name: String(name || 'New Batch').trim() || 'New Batch',
-      description: String(description || '').trim(),
-      createdAt: now,
-      updatedAt: now,
-    };
+    const batch = makeBatch(String(name || '').trim() || 'New Batch', String(description || '').trim(), now);
     idx.batches.unshift(batch);
     this.writeIndex(idx);
     return { ...batch, cardCount: 0 };
@@ -270,9 +267,13 @@ class LibraryStore {
     const now = new Date().toISOString();
     const id = uid('card');
 
-    let batchId = input.batchId;
-    if (!batchId || !idx.batches.some((b) => b.id === batchId)) {
-      batchId = idx.batches[0]?.id || this.createBatch({ name: 'Default Batch' }).id;
+    if (input.printType && !printFolder(input.printType)) throw new Error('Unknown print type.');
+    let batch = idx.batches.find((b) => b.id === input.batchId) || idx.batches[0];
+    if (input.newBatchName !== undefined || !batch) {
+      const name = input.newBatchName === undefined ? 'Default Batch' : String(input.newBatchName).trim();
+      if (!name) throw new Error('Enter a name for the new batch.');
+      batch = makeBatch(name, '', now);
+      idx.batches.unshift(batch);
     }
 
     let artFile = input.artFile || null;
@@ -322,7 +323,8 @@ class LibraryStore {
 
     const meta = {
       id,
-      batchId,
+      batchId: batch.id,
+      ...(input.printType ? { printType: input.printType } : {}),
       title,
       type,
       mana: input.mana || cardData?.text?.mana?.text || '',
@@ -340,8 +342,7 @@ class LibraryStore {
 
     fs.writeFileSync(this.cardFilePath(id), JSON.stringify(cardData, null, 2), 'utf8');
     idx.cards.unshift(meta);
-    const batch = idx.batches.find((b) => b.id === batchId);
-    if (batch) batch.updatedAt = now;
+    batch.updatedAt = now;
     this.writeIndex(idx);
 
     return { ...meta, displayTitle: getDisplayTitle(meta), hasThumb: Boolean(thumbFile), cardData };
@@ -435,6 +436,30 @@ class LibraryStore {
   deleteCard(id) {
     this.deleteCards([id]);
     return { deleted: id };
+  }
+
+  moveCards(ids, targetBatchId, sourceBatchId = 'all') {
+    if (!Array.isArray(ids) || !ids.length) throw new Error('Select at least one card to move.');
+    const index = this.readIndex();
+    const target = index.batches.find((batch) => batch.id === targetBatchId);
+    if (!target) throw new Error('The destination batch no longer exists.');
+    const selected = new Set(ids);
+    const cards = index.cards.filter((card) => selected.has(card.id));
+    if (cards.length !== selected.size || cards.some((card) => sourceBatchId !== 'all' && card.batchId !== sourceBatchId)) {
+      throw new Error('The selection changed. Select the cards again.');
+    }
+    const moving = cards.filter((card) => card.batchId !== targetBatchId);
+    if (moving.length) {
+      const affected = new Set(moving.map((card) => card.batchId));
+      affected.add(targetBatchId);
+      const now = new Date().toISOString();
+      for (const card of moving) card.batchId = targetBatchId;
+      for (const batch of index.batches) {
+        if (affected.has(batch.id)) batch.updatedAt = now;
+      }
+      this.writeIndex(index);
+    }
+    return { count: moving.length, batchName: target.name };
   }
 
   deleteCards(ids, batchId = 'all') {
