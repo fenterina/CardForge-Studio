@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { printFolder } = require('./printTypes');
 const { buildCardData, inferStyleFromVersion } = require('./cardBuilder');
 const { syncNicknameLayout } = require('./nicknameLayout');
+const { alignTypeLine } = require('./typeLineLayout');
 
 function uid(prefix) {
   return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
@@ -253,6 +254,7 @@ class LibraryStore {
     if (fs.existsSync(file)) {
       cardData = JSON.parse(fs.readFileSync(file, 'utf8'));
       syncNicknameLayout(cardData?.text);
+      alignTypeLine(cardData);
     }
     return {
       ...meta,

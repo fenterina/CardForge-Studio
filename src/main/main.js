@@ -6,6 +6,7 @@ const { pathToFileURL } = require('node:url');
 const { AppUpdates } = require('./appUpdates');
 const { LibraryStore, safeFileName, getDisplayTitle } = require('./libraryStore');
 const { syncNicknameLayout } = require('./nicknameLayout');
+const { alignTypeLine } = require('./typeLineLayout');
 const { downloadCardImages, writeCardImage } = require('./cardImageExport');
 const { printTypes, printFolder, prepareDownloadDirectory } = require('./printTypes');
 const { startLocalApi, DEFAULT_PORT } = require('./localApi');
@@ -993,7 +994,9 @@ function createWindow() {
           const drawText = window.drawText;
           if (typeof drawText !== 'function' || drawText.__cfNicknameLayout) return;
           const syncLayout = ${syncNicknameLayout.toString()};
+          const alignType = ${alignTypeLine.toString()};
           window.drawText = function (...args) {
+            alignType(window.card);
             syncLayout(window.card?.text);
             return drawText.apply(this, args);
           };
