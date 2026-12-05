@@ -7,13 +7,15 @@ const { printFolder } = require('./printTypes');
 const extensions = new Map([['png', 'png'], ['jpeg', 'jpg'], ['webp', 'webp']]);
 
 // This function runs in the isolated CardConjurer page.
-async function renderCardImage(payload, format) {
+async function renderCardImage(payload, format, showCollectorInfo) {
   const key = '__cardforge_download__';
   const inlineImages = new Map();
   const { ImageLoadTracker, FontLoadTracker } = window;
   ImageLoadTracker.start();
   FontLoadTracker.start();
   try {
+    // CardConjurer draws this layer only when its page checkbox is checked.
+    document.getElementById('enableCollectorInfo').checked = showCollectorInfo;
     const json = JSON.stringify(payload, (_key, value) => {
       if (typeof value === 'string' && value.startsWith('data:image/')) inlineImages.set(value, null);
       return value;
@@ -33,6 +35,7 @@ async function renderCardImage(payload, format) {
     const frameImages = window.card.frames.flatMap((frame) => [frame.image, ...frame.masks.map((mask) => mask.image)]);
     await Promise.all(frameImages.map((image) => image.decode()));
     await window.drawText();
+    await window.bottomInfoEdited();
     const [images] = await Promise.all([
       ImageLoadTracker.waitForAll(), FontLoadTracker.waitForAll(), document.fonts.ready,
     ]);
@@ -105,7 +108,7 @@ async function writeCardImage(directory, title, extension, data) {
   }
 }
 
-async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCard, getMetadata, directory, ids, format, onProgress }) {
+async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCard, getMetadata, directory, ids, format, showCollectorInfo = true, onProgress }) {
   const extension = extensions.get(format);
   if (!extension) throw new Error('Choose PNG, JPEG, or WebP.');
   const worker = new BrowserWindow({
@@ -138,7 +141,7 @@ async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCa
         if (!card?.cardData) throw new Error('Saved card data is missing.');
         title = card.displayTitle;
         const payload = JSON.stringify(JSON.stringify(card.cardData));
-        const script = `(${renderCardImage})(JSON.parse(${payload}), ${JSON.stringify(format)})`;
+        const script = `(${renderCardImage})(JSON.parse(${payload}), ${JSON.stringify(format)}, ${Boolean(showCollectorInfo)})`;
         needsLoad = true; // Discard a partially loaded or timed-out render before the next card.
         const url = await withTimeout(worker.webContents.executeJavaScript(script), 'Timed out rendering the card.');
         const prefix = `data:image/${format};base64,`;

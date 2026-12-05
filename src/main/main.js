@@ -512,6 +512,7 @@ async function captureEditorImage(format) {
   return editorView.webContents.executeJavaScript(`
     (async () => {
       await window.drawText();
+      await window.bottomInfoEdited();
       if (typeof window.drawCard === 'function') {
         try { window.drawCard(); } catch {}
       }
@@ -883,6 +884,14 @@ function createWindow() {
           if (typeof window.setDefaultCollector !== 'function' || window.__cfCollectorPatched) return;
           window.__cfCollectorPatched = true;
 
+          // On first use CardConjurer stores its default but leaves the checkbox unchecked.
+          const toggle = document.getElementById('enableCollectorInfo');
+          const visible = localStorage.getItem('enableCollectorInfo') !== 'false';
+          if (toggle && toggle.checked !== visible) {
+            toggle.checked = visible;
+            if (window.card?.bottomInfo) window.bottomInfoEdited();
+          }
+
           const origSetDefault = window.setDefaultCollector;
           window.setDefaultCollector = function (...args) {
             origSetDefault.apply(this, args);
@@ -1161,9 +1170,14 @@ function registerIpc(updates) {
       if (!selected.length) return { savedIds: [], skippedCount: uniqueIds.length, failedCount: 0 };
       const directory = await resolveDownloadDirectory();
       if (!directory) return { canceled: true };
+      // The download window has its own storage. Carry over the editor's visibility preference.
+      const editor = editorView?.webContents;
+      const showCollectorInfo = editor && !editor.isDestroyed() && editor.getURL().startsWith(CARDCONJURER_URL)
+        ? await editor.executeJavaScript("localStorage.getItem('enableCollectorInfo') !== 'false'")
+        : true;
       const { savedIds, skippedIds, failures, connectionError } = await downloadCardImages({
         parent: mainWindow, editorUrl: CARDCONJURER_URL, waitForEditorReady,
-        directory, ids: selected, format,
+        directory, ids: selected, format, showCollectorInfo,
         getMetadata: (id) => store.readIndex().cards.find((card) => card.id === id),
         getCard: (id) => {
           const card = store.getCard(id);
