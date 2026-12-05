@@ -4,9 +4,6 @@ const state = {
   view: 'library', // 'library' | 'editor' | 'browser'
   selectedBatchId: 'all',
   search: '',
-  filterStyle: 'all',
-  filterStatus: 'all',
-  sortBy: 'updated-desc',
   batches: [],
   cards: [],
   selectedCards: new Set(),
@@ -209,9 +206,7 @@ async function refreshData() {
       api.listCards({
         batchId: state.selectedBatchId,
         search: state.search,
-        style: state.filterStyle,
-        status: state.filterStatus,
-        sort: state.sortBy,
+        ...currentLibraryFilters(),
       }),
     ]);
     if (version !== refreshVersion) return;
@@ -370,7 +365,11 @@ function renderSelection() {
     const checkbox = tile.querySelector('.card-checkbox');
     checkbox.checked = state.selectedCards.has(tile.dataset.cardId);
     checkbox.disabled = busy;
-    tile.querySelector('.print-badge').disabled = busy;
+    const printBadge = tile.querySelector('.print-badge');
+    printBadge.disabled = busy;
+    const download = tile.querySelector('[data-action="download"]');
+    download.disabled = busy || !printBadge.dataset.type;
+    download.title = printBadge.dataset.type ? 'Download PNG' : 'Choose a print type to download PNG';
     tile.querySelector('.card-thumb-btn').inert = selecting;
     tile.querySelector('.card-meta').inert = selecting;
   }
@@ -467,7 +466,7 @@ function renderCards() {
               <h3 class="card-title" title="${title}">${title}</h3>
               <span class="style-tag">${styleLabel(card.style)}</span>
             </div>
-            <div class="card-time">${state.sortBy.startsWith('created') ? 'Created ' + formatCardDate(card.createdAt) : 'Saved ' + formatCardDate(card.updatedAt || card.createdAt)}</div>
+            <div class="card-time">${els.sortCards.value.startsWith('created') ? 'Created ' + formatCardDate(card.createdAt) : 'Saved ' + formatCardDate(card.updatedAt || card.createdAt)}</div>
 
             <div class="card-controls-row">
               <select class="status-select" data-action="status" data-card-id="${escapeHtml(card.id)}" data-status="${escapeHtml(card.status)}" aria-label="Card status">
@@ -480,7 +479,7 @@ function renderCards() {
               <div class="tile-actions">
                 ${tileAction('details', 'Edit card details', card)}
                 ${tileAction('duplicate', 'Duplicate card', card)}
-                ${tileAction('export', 'Export .cardconjurer', card)}
+                ${tileAction('download', 'Download PNG', card)}
                 ${tileAction('delete', 'Delete card', card)}
               </div>
             </div>
@@ -726,14 +725,28 @@ els.searchInput.addEventListener('input', () => {
   refreshData();
 });
 
-function applyLibraryFilters() {
-  state.filterStyle = els.filterStyle.value;
-  state.filterStatus = els.filterStatus.value;
-  state.sortBy = els.sortCards.value;
+function currentLibraryFilters() {
+  return { style: els.filterStyle.value, status: els.filterStatus.value, sort: els.sortCards.value };
+}
+
+function renderFilterCount() {
   const count = [els.filterStyle, els.filterStatus, els.sortCards].filter((field) => field.selectedIndex > 0).length;
   els.filterCount.textContent = String(count);
   els.filterCount.hidden = !count;
   els.resetFilters.disabled = !count;
+}
+
+function restoreLibraryFilters(saved) {
+  for (const [name, field] of Object.entries({ style: els.filterStyle, status: els.filterStatus, sort: els.sortCards })) {
+    field.value = saved?.[name] ?? field.options[0].value;
+    if (field.selectedIndex < 0) field.selectedIndex = 0;
+  }
+  renderFilterCount();
+}
+
+function applyLibraryFilters() {
+  renderFilterCount();
+  api.saveLibraryFilters(currentLibraryFilters()).catch((err) => showToast(err.message || 'Could not save library filters', 5000));
   refreshData();
 }
 
@@ -862,9 +875,8 @@ api.onDownloadProgress(({ current, total }) => {
   els.selectionCount.textContent = state.selectionProgress;
 });
 
-async function runSelectionAction(action) {
-  if (refreshing || state.selectionBusy || !state.selectedCards.size) return;
-  const ids = [...state.selectedCards];
+async function runLibraryAction(action, ids, format) {
+  if (refreshing || state.selectionBusy || !ids.length) return;
   const cardsLabel = ids.length === 1 ? '1 card' : `${ids.length} cards`;
   if (action === 'delete' && !confirm(`Permanently delete ${cardsLabel} from your library?`)) return;
   state.selectionBusy = true;
@@ -877,7 +889,8 @@ async function runSelectionAction(action) {
       state.selectedCards.clear();
       state.selectionMode = false;
     } else {
-      const result = await api.downloadCardImages(ids, els.downloadFormat.value);
+      if (!state.selectionMode) showToast('Downloading PNG…');
+      const result = await api.downloadCardImages(ids, format);
       if (result.canceled) return;
       for (const id of result.savedIds) state.selectedCards.delete(id);
       const saved = result.savedIds.length;
@@ -888,7 +901,7 @@ async function runSelectionAction(action) {
       if (!state.selectedCards.size) state.selectionMode = false;
     }
   } catch (err) {
-    showToast(err.message || 'Could not complete the selection action', 6000);
+    showToast(err.message || 'Could not complete the card action', 6000);
   } finally {
     state.selectionBusy = false;
     state.selectionProgress = '';
@@ -897,8 +910,8 @@ async function runSelectionAction(action) {
   }
 }
 
-els.downloadSelected.addEventListener('click', () => runSelectionAction('download'));
-els.deleteSelected.addEventListener('click', () => runSelectionAction('delete'));
+els.downloadSelected.addEventListener('click', () => runLibraryAction('download', [...state.selectedCards], els.downloadFormat.value));
+els.deleteSelected.addEventListener('click', () => runLibraryAction('delete', [...state.selectedCards]));
 
 els.cardsGrid.addEventListener('toggle', (e) => {
   if (e.newState === 'open' && e.target.matches('.print-menu')) {
@@ -999,9 +1012,8 @@ els.cardsGrid.addEventListener('click', async (e) => {
     await api.duplicateCard(cardId);
     showToast('Card duplicated');
     await refreshData();
-  } else if (action === 'export') {
-    const res = await api.exportCardBundle(cardId);
-    if (res?.outPath) showToast(`Exported to ${res.outPath}`);
+  } else if (action === 'download') {
+    await runLibraryAction('download', [cardId], 'png');
   } else if (action === 'delete') {
     const card = state.cards.find((c) => c.id === cardId);
     if (confirm(`Delete "${card?.displayTitle || 'this card'}" from your library?`)) {
@@ -1442,6 +1454,8 @@ api.onWindowMaximizedChanged(syncWindowMaxIcon);
 // Bootstrap
 (async () => {
   state.appInfo = await api.getAppInfo();
+  restoreLibraryFilters(state.appInfo.libraryFilters);
+  document.getElementById('btn-filter').disabled = false;
   document.getElementById('update-version').textContent = `CardForge Studio ${state.appInfo.version}`;
   renderUpdateState(await api.updateAction('state'));
   const [zoom, isMax, history] = await Promise.all([

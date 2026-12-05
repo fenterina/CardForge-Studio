@@ -1052,16 +1052,20 @@ function createWindow() {
 }
 
 function registerIpc(updates) {
-  ipcMain.handle('app:info', () => ({
-    name: 'CardForge Studio',
-    version: app.getVersion(),
-    libraryDir: store.rootDir,
-    printTypes,
-    downloadDirectory: store.getSettings().downloadDirectory || '',
-    apiUrl: `http://127.0.0.1:${apiPort}`,
-    activeCardId,
-    editorReady,
-  }));
+  ipcMain.handle('app:info', () => {
+    const settings = store.getSettings();
+    return {
+      name: 'CardForge Studio',
+      version: app.getVersion(),
+      libraryDir: store.rootDir,
+      printTypes,
+      downloadDirectory: settings.downloadDirectory || '',
+      libraryFilters: settings.libraryFilters,
+      apiUrl: `http://127.0.0.1:${apiPort}`,
+      activeCardId,
+      editorReady,
+    };
+  });
 
   ipcMain.handle('app:openExternal', (_e, url) => shell.openExternal(url));
   ipcMain.handle('app:openLibraryFolder', () => shell.openPath(store.rootDir));
@@ -1158,6 +1162,9 @@ function registerIpc(updates) {
   }
 
   ipcMain.handle('settings:chooseDownloadDirectory', chooseDownloadDirectory);
+  ipcMain.handle('settings:saveLibraryFilters', (_e, { style, status, sort }) => {
+    store.saveSettings({ libraryFilters: { style, status, sort } });
+  });
   let downloading = false;
   ipcMain.handle('dialog:downloadCardImages', async (_e, ids, format) => {
     if (downloading) throw new Error('A download is already in progress.');

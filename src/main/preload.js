@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld('cardForge', {
     return () => ipcRenderer.removeListener('library:selectForDownload', listener);
   },
   chooseDownloadDirectory: () => ipcRenderer.invoke('settings:chooseDownloadDirectory'),
+  saveLibraryFilters: (filters) => ipcRenderer.invoke('settings:saveLibraryFilters', filters),
   pickArtFile: () => ipcRenderer.invoke('dialog:pickArt'),
   importCardConjurer: (batchId) => ipcRenderer.invoke('dialog:importCardConjurer', batchId),
   exportBatchBundle: (batchId) => ipcRenderer.invoke('dialog:exportBatchBundle', batchId),

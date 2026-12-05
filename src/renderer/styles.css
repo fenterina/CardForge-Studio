@@ -1270,10 +1270,12 @@ textarea:focus-visible {
   height: 18px;
 }
 
-.tile-btn:hover, .tile-btn:focus-visible {
+.tile-btn:enabled:hover, .tile-btn:focus-visible {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
+
+.tile-btn:disabled { opacity: .45; cursor: default; }
 
 .tile-btn[data-action="details"] { color: var(--accent-text); }
 .tile-btn[data-action="delete"] { color: #e59a9a; }
