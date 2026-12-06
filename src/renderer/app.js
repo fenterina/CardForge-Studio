@@ -768,10 +768,14 @@ async function moveToBatch(ids, targetBatchId, sourceBatchId) {
   }
 }
 
+function getSelectedCardIdsInOrder() {
+  return state.cards.filter((card) => state.selectedCards.has(card.id)).map((card) => card.id);
+}
+
 els.moveToBatch.addEventListener('change', () => {
   const target = els.moveToBatch.value;
   els.moveToBatch.value = '';
-  moveToBatch([...state.selectedCards], target, state.selectedBatchId);
+  moveToBatch(getSelectedCardIdsInOrder(), target, state.selectedBatchId);
 });
 
 const cardDragType = 'application/x-cardforge-cards';
@@ -805,7 +809,7 @@ els.cardsGrid.addEventListener('dragstart', (e) => {
     return;
   }
   const id = tile.dataset.cardId;
-  const ids = state.selectionMode && state.selectedCards.has(id) ? [...state.selectedCards] : [id];
+  const ids = state.selectionMode && state.selectedCards.has(id) ? getSelectedCardIdsInOrder() : [id];
   const selected = new Set(ids);
   const sources = new Set(state.cards.filter((card) => selected.has(card.id)).map((card) => card.batchId));
   draggedCards = { ids, sourceBatchId: state.selectedBatchId, sources };
@@ -900,8 +904,8 @@ async function runLibraryAction(action, ids, format) {
   }
 }
 
-els.downloadSelected.addEventListener('click', () => runLibraryAction('download', [...state.selectedCards], els.downloadFormat.value));
-els.deleteSelected.addEventListener('click', () => runLibraryAction('delete', [...state.selectedCards]));
+els.downloadSelected.addEventListener('click', () => runLibraryAction('download', getSelectedCardIdsInOrder(), els.downloadFormat.value));
+els.deleteSelected.addEventListener('click', () => runLibraryAction('delete', getSelectedCardIdsInOrder()));
 
 els.cardsGrid.addEventListener('toggle', (e) => {
   if (e.newState === 'open' && e.target.matches('.print-menu')) {

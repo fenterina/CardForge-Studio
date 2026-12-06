@@ -677,7 +677,7 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 700,
     title: 'CardForge Studio',
-    backgroundColor: '#12141b',
+    backgroundColor: '#141416',
     titleBarStyle: 'hidden',
     icon: appIcon,
     webPreferences: {
@@ -1266,7 +1266,8 @@ function registerIpc(updates) {
   ipcMain.handle('dialog:exportBatchBundle', async (_e, batchId) => {
     const batches = store.listBatches();
     const batch = batches.find((b) => b.id === batchId);
-    const cards = store.listCards({ batchId });
+    const sort = store.getSettings().libraryFilters?.sort;
+    const cards = store.listCards({ batchId, sort });
     if (!cards.length) return { canceled: true, reason: 'No cards in batch' };
 
     const res = await dialog.showSaveDialog(mainWindow, {

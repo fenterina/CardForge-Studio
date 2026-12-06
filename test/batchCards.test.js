@@ -49,3 +49,34 @@ test('moving a selection changes batch membership atomically and preserves origi
   assert.deepEqual(fs.readFileSync(store.indexFile), moved);
   assert.deepEqual(files.map((file) => fs.readFileSync(file)), bytes);
 });
+
+test('batch listing preserves sort order for ordered selection downloads', (t) => {
+  const store = library(t);
+  const oldest = store.createCard({ title: 'Zeta', printType: 'holo' });
+  const middle = store.createCard({ title: 'Alpha', printType: 'holo' });
+  const newest = store.createCard({ title: 'Mid', printType: 'holo' });
+  const index = store.readIndex();
+  const times = new Map([
+    [oldest.id, '2026-12-01T10:00:00.000Z'],
+    [middle.id, '2026-12-03T10:00:00.000Z'],
+    [newest.id, '2026-12-06T10:00:00.000Z'],
+  ]);
+  for (const card of index.cards) {
+    card.createdAt = times.get(card.id);
+    card.updatedAt = times.get(card.id);
+  }
+  store.writeIndex(index);
+
+  // User clicks middle first, then oldest, then newest; filter order (created-desc) must win.
+  const clickedOrder = new Set([middle.id, oldest.id, newest.id]);
+  const newestFirst = store.listCards({ sort: 'created-desc' });
+  assert.deepEqual(
+    newestFirst.filter((card) => clickedOrder.has(card.id)).map((card) => card.id),
+    [newest.id, middle.id, oldest.id],
+  );
+  const titleAsc = store.listCards({ sort: 'title-asc' });
+  assert.deepEqual(
+    titleAsc.filter((card) => clickedOrder.has(card.id)).map((card) => card.id),
+    [middle.id, newest.id, oldest.id],
+  );
+});
