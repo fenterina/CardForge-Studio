@@ -3,7 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { createClient } = require('@supabase/supabase-js');
 const { CLOUD_CONFIG } = require('./cloudConfig');
-const { getDisplayTitle, safeFileName } = require('./libraryStore');
+const { getDisplayTitle } = require('./libraryStore');
 const { printFolder } = require('./printTypes');
 const { buildCardData, inferStyleFromVersion } = require('./cardBuilder');
 const { syncNicknameLayout } = require('./nicknameLayout');
@@ -19,6 +19,25 @@ const MIME_BY_EXT = {
 
 function uid(prefix) {
   return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
+}
+
+function safeStorageFileName(name, fallback = 'art') {
+  const raw = String(name || '').trim();
+  const base = raw ? getDisplayTitle({ title: raw }) : '';
+  const slug = base
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 64);
+  return slug || fallback;
+}
+
+function makeCloudArtKey(spaceId, titleHint, ext = '.png') {
+  const normalizedExt = /^\.[a-z0-9]{1,8}$/i.test(String(ext || '')) ? String(ext).toLowerCase() : '.png';
+  const cleanName = `${safeStorageFileName(titleHint, 'art')}-${crypto.randomBytes(3).toString('hex')}${normalizedExt}`;
+  return `spaces/${spaceId}/art/${cleanName}`;
 }
 
 function normalizeR2Url(url) {
@@ -1408,10 +1427,15 @@ class CloudSyncService {
       if (card.artKey) {
         const abs = await this.ensureMediaCached(card.artKey);
         const fname = path.basename(card.artKey);
-        const ext = path.extname(fname).toLowerCase();
-        const newKey = `spaces/${targetSpaceId}/art/${fname}`;
+        const ext = path.extname(fname).toLowerCase() || '.png';
+        const stem = path.basename(fname, path.extname(fname));
+        const normalizedExt = /^\.[a-z0-9]{1,8}$/i.test(ext) ? ext : '.png';
+        const newKey = `spaces/${targetSpaceId}/art/${safeStorageFileName(stem, 'art')}${normalizedExt}`;
         await this.uploadMedia(newKey, fs.readFileSync(abs), MIME_BY_EXT[ext] || 'image/png');
         updates.art_key = newKey;
+        if (card.cardData && typeof card.cardData === 'object') {
+          updates.card_data = { ...card.cardData, artSource: `cloud-art://${newKey}` };
+        }
       }
       if (card.thumbKey) {
         const abs = await this.ensureMediaCached(card.thumbKey);
@@ -1479,15 +1503,13 @@ class CloudSyncService {
           if (item.artFile && fs.existsSync(this.store.artFilePath(item.artFile))) {
             const abs = this.store.artFilePath(item.artFile);
             const ext = path.extname(item.artFile).toLowerCase() || '.png';
-            const cleanName = `${safeFileName(item.displayTitle || item.title)}-${crypto.randomBytes(3).toString('hex')}${ext}`;
-            artKey = `spaces/${targetSpaceId}/art/${cleanName}`;
+            artKey = makeCloudArtKey(targetSpaceId, item.displayTitle || item.title, ext);
             await this.uploadMedia(artKey, fs.readFileSync(abs), MIME_BY_EXT[ext] || 'image/png');
             cardData.artSource = `cloud-art://${artKey}`;
           } else if (typeof cardData.artSource === 'string' && cardData.artSource.startsWith('data:image/')) {
             const decoded = dataUrlToBuffer(cardData.artSource);
             if (decoded) {
-              const cleanName = `${safeFileName(item.displayTitle || item.title)}-${crypto.randomBytes(3).toString('hex')}${decoded.ext}`;
-              artKey = `spaces/${targetSpaceId}/art/${cleanName}`;
+              artKey = makeCloudArtKey(targetSpaceId, item.displayTitle || item.title, decoded.ext);
               await this.uploadMedia(artKey, decoded.buffer, decoded.contentType);
               cardData.artSource = `cloud-art://${artKey}`;
             }
@@ -1580,15 +1602,13 @@ class CloudSyncService {
           if (item.artFile && fs.existsSync(this.store.artFilePath(item.artFile))) {
             const abs = this.store.artFilePath(item.artFile);
             const ext = path.extname(item.artFile).toLowerCase() || '.png';
-            const cleanName = `${safeFileName(item.displayTitle || item.title)}-${crypto.randomBytes(3).toString('hex')}${ext}`;
-            artKey = `spaces/${targetSpaceId}/art/${cleanName}`;
+            artKey = makeCloudArtKey(targetSpaceId, item.displayTitle || item.title, ext);
             await this.uploadMedia(artKey, fs.readFileSync(abs), MIME_BY_EXT[ext] || 'image/png');
             cardData.artSource = `cloud-art://${artKey}`;
           } else if (typeof cardData.artSource === 'string' && cardData.artSource.startsWith('data:image/')) {
             const decoded = dataUrlToBuffer(cardData.artSource);
             if (decoded) {
-              const cleanName = `${safeFileName(item.displayTitle || item.title)}-${crypto.randomBytes(3).toString('hex')}${decoded.ext}`;
-              artKey = `spaces/${targetSpaceId}/art/${cleanName}`;
+              artKey = makeCloudArtKey(targetSpaceId, item.displayTitle || item.title, decoded.ext);
               await this.uploadMedia(artKey, decoded.buffer, decoded.contentType);
               cardData.artSource = `cloud-art://${artKey}`;
             }
@@ -1755,14 +1775,12 @@ class CloudSyncService {
 
     if (spec.artPath && fs.existsSync(spec.artPath)) {
       const ext = path.extname(spec.artPath).toLowerCase() || '.png';
-      const cleanName = `${safeFileName(spec.title || 'art')}-${crypto.randomBytes(3).toString('hex')}${ext}`;
-      artKey = `spaces/${spaceId}/art/${cleanName}`;
+      artKey = makeCloudArtKey(spaceId, spec.title || 'art', ext);
       await this.uploadMedia(artKey, fs.readFileSync(spec.artPath), MIME_BY_EXT[ext] || 'image/png');
     } else if (spec.artDataUrl) {
       const decoded = dataUrlToBuffer(spec.artDataUrl);
       if (decoded) {
-        const cleanName = `${safeFileName(spec.title || 'art')}-${crypto.randomBytes(3).toString('hex')}${decoded.ext}`;
-        artKey = `spaces/${spaceId}/art/${cleanName}`;
+        artKey = makeCloudArtKey(spaceId, spec.title || 'art', decoded.ext);
         await this.uploadMedia(artKey, decoded.buffer, decoded.contentType);
       }
     }
@@ -1776,8 +1794,7 @@ class CloudSyncService {
       } else if (typeof cardData.artSource === 'string' && cardData.artSource.startsWith('data:image/')) {
         const decoded = dataUrlToBuffer(cardData.artSource);
         if (decoded) {
-          const cleanName = `${safeFileName(spec.title || 'art')}-${crypto.randomBytes(3).toString('hex')}${decoded.ext}`;
-          artKey = `spaces/${spaceId}/art/${cleanName}`;
+          artKey = makeCloudArtKey(spaceId, spec.title || 'art', decoded.ext);
           await this.uploadMedia(artKey, decoded.buffer, decoded.contentType);
           cardData.artSource = `cloud-art://${artKey}`;
         }
@@ -1881,8 +1898,7 @@ class CloudSyncService {
     let nextArtKey = existing.artKey;
     if (patch.artPath && fs.existsSync(patch.artPath)) {
       const ext = path.extname(patch.artPath).toLowerCase() || '.png';
-      const cleanName = `${safeFileName(patch.title || existing.title)}-${crypto.randomBytes(3).toString('hex')}${ext}`;
-      nextArtKey = `spaces/${spaceId}/art/${cleanName}`;
+      nextArtKey = makeCloudArtKey(spaceId, patch.title || existing.title, ext);
       await this.uploadMedia(nextArtKey, fs.readFileSync(patch.artPath), MIME_BY_EXT[ext] || 'image/png');
       dbPatch.art_key = nextArtKey;
     }
@@ -1893,8 +1909,7 @@ class CloudSyncService {
       if (typeof dataCopy.artSource === 'string' && dataCopy.artSource.startsWith('data:image/')) {
         const decoded = dataUrlToBuffer(dataCopy.artSource);
         if (decoded) {
-          const cleanName = `${safeFileName(patch.title || existing.title)}-${crypto.randomBytes(3).toString('hex')}${decoded.ext}`;
-          nextArtKey = `spaces/${spaceId}/art/${cleanName}`;
+          nextArtKey = makeCloudArtKey(spaceId, patch.title || existing.title, decoded.ext);
           await this.uploadMedia(nextArtKey, decoded.buffer, decoded.contentType);
           dbPatch.art_key = nextArtKey;
           dataCopy.artSource = `cloud-art://${nextArtKey}`;
@@ -2042,8 +2057,7 @@ class CloudSyncService {
           try {
             const artAbs = await this.ensureMediaCached(src.artKey);
             const ext = path.extname(artAbs).toLowerCase() || '.png';
-            const cleanName = `${safeFileName(src.displayTitle || src.title)}-${crypto.randomBytes(3).toString('hex')}${ext}`;
-            nextArtKey = `spaces/${target.spaceId}/art/${cleanName}`;
+            nextArtKey = makeCloudArtKey(target.spaceId, src.displayTitle || src.title, ext);
             await this.uploadMedia(nextArtKey, fs.readFileSync(artAbs), MIME_BY_EXT[ext] || 'image/png');
             cardData.artSource = `cloud-art://${nextArtKey}`;
           } catch {}
@@ -2114,4 +2128,4 @@ class CloudSyncService {
   }
 }
 
-module.exports = { CloudSyncService, normalizeR2Url, compressThumbBuffer, isAuthRejectionError };
+module.exports = { CloudSyncService, normalizeR2Url, compressThumbBuffer, isAuthRejectionError, safeStorageFileName, makeCloudArtKey };

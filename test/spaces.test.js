@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { LibraryStore, DEFAULT_LOCAL_SPACE_ID } = require('../src/main/libraryStore');
-const { CloudSyncService, normalizeR2Url, isAuthRejectionError } = require('../src/main/cloudSync');
+const { CloudSyncService, normalizeR2Url, isAuthRejectionError, safeStorageFileName, makeCloudArtKey } = require('../src/main/cloudSync');
 
 function tempStore(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-spaces-'));
@@ -440,4 +440,89 @@ test('shared spaces and batches stay visible offline from cached snapshot and cl
   await offlineMgr.signOut();
   assert.equal(fs.existsSync(offlineMgr.snapshotFile), false);
   assert.equal(offlineMgr.listSpaces().length, 0);
+});
+
+test('cloud storage art keys strip CardConjurer styling tags and invalid characters while preserving card title', async (t) => {
+  assert.equal(safeStorageFileName('{outline20}T and A, Cat Lords'), 'T-and-A-Cat-Lords');
+  assert.equal(safeStorageFileName('{outline20}{fontcolorwhite}Festival {W}'), 'Festival-W');
+  assert.equal(safeStorageFileName('Æther Vial — “Édition” (100%)?#&'), 'ther-Vial-Edition-100');
+  assert.equal(safeStorageFileName('🔥🔥🔥'), 'art');
+  assert.equal(safeStorageFileName(''), 'art');
+
+  const sampleKey = makeCloudArtKey('space-123', '{outline20}T and A, Cat Lords', '.PNG');
+  assert.match(sampleKey, /^spaces\/space-123\/art\/T-and-A-Cat-Lords-[a-f0-9]{6}\.png$/);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-storage-key-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const uploadedKeys = [];
+  let savedRow = null;
+  const mgr = new CloudSyncService({ rootDir: dir, autoSyncIntervalMs: 0 });
+  t.after(() => mgr.dispose());
+  mgr.user = { id: 'u1', email: 'owner@example.com' };
+  mgr.spaces.set('sp-1', { id: 'sp-1', name: 'YVOC', kind: 'cloud', role: 'owner' });
+  mgr.batches.set('cb-1', { id: 'cb-1', spaceId: 'sp-1', name: 'Batch', kind: 'cloud' });
+  mgr.cards.set('ccard_1', {
+    id: 'ccard_1',
+    kind: 'cloud',
+    spaceId: 'sp-1',
+    batchId: 'cb-1',
+    title: '{outline20}T and A, Cat Lords',
+    displayTitle: 'T and A, Cat Lords',
+    revision: 1,
+    artKey: null,
+    thumbKey: null,
+    cardData: {},
+  });
+
+  mgr.supabase = {
+    storage: {
+      from: () => ({
+        upload: async (key) => {
+          // Reject keys containing curly braces or other disallowed characters, matching Supabase Storage
+          if (!/^[a-zA-Z0-9/_.-]+$/.test(key)) {
+            return { error: { message: `Invalid key: ${key}` } };
+          }
+          uploadedKeys.push(key);
+          return { data: { path: key }, error: null };
+        },
+      }),
+    },
+    from: () => ({
+      update: (patch) => ({
+        eq: () => ({
+          select: () => ({
+            single: async () => {
+              savedRow = {
+                id: 'ccard_1',
+                space_id: 'sp-1',
+                batch_id: 'cb-1',
+                title: patch.title || '{outline20}T and A, Cat Lords',
+                card_data: patch.card_data,
+                art_key: patch.art_key,
+                revision: patch.revision,
+                updated_at: patch.updated_at,
+              };
+              return { data: savedRow, error: null };
+            },
+          }),
+        }),
+      }),
+    }),
+  };
+
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const updated = await mgr.updateCard('ccard_1', {
+    title: '{outline20}T and A, Cat Lords',
+    cardData: {
+      text: { title: { text: '{outline20}T and A, Cat Lords' } },
+      artSource: tinyPng,
+    },
+  });
+
+  assert.equal(uploadedKeys.length, 1);
+  assert.match(uploadedKeys[0], /^spaces\/sp-1\/art\/T-and-A-Cat-Lords-[a-f0-9]{6}\.png$/);
+  assert.equal(updated.title, '{outline20}T and A, Cat Lords');
+  assert.equal(updated.displayTitle, 'T and A, Cat Lords');
+  assert.equal(savedRow.card_data.artSource, `cloud-art://${uploadedKeys[0]}`);
 });
