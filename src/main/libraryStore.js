@@ -374,6 +374,36 @@ class LibraryStore {
     return { deleted: id, reassignedTo: fallbackId };
   }
 
+  importCardsToBatch(targetBatchId, cards = []) {
+    const idx = this.readIndex();
+    const target = idx.batches.find((b) => b.id === targetBatchId);
+    if (!target) throw new Error('The destination batch no longer exists.');
+    const createdCards = [];
+    for (const item of cards) {
+      const created = this.createCard({
+        batchId: targetBatchId,
+        printType: item.printType || undefined,
+        title: item.title,
+        style: item.style,
+        type: item.type,
+        mana: item.mana,
+        pt: item.pt,
+        colors: item.colors,
+        status: item.status || 'draft',
+        customer: item.customer || '',
+        notes: item.notes || '',
+        artPath: item.artPath || null,
+        thumbDataUrl: item.thumbDataUrl || null,
+        cardData: item.cardData || null,
+      });
+      if (item.libraryTitle) {
+        this.updateCard(created.id, { libraryTitle: item.libraryTitle });
+      }
+      createdCards.push(created);
+    }
+    return { count: createdCards.length, batchName: target.name, cardIds: createdCards.map((c) => c.id) };
+  }
+
   importBatchCopy({ spaceId = null, name, description = '', cards = [] }) {
     const createdBatch = this.createBatch({ name: name || 'Imported Batch', description, spaceId });
     const createdCards = [];
