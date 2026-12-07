@@ -22,6 +22,43 @@ contextBridge.exposeInMainWorld('cardForge', {
     return () => ipcRenderer.removeListener('window:maximizedChanged', listener);
   },
 
+  // Spaces & Cloud Sync
+  listSpaces: () => ipcRenderer.invoke('spaces:list'),
+  createSpace: (payload) => ipcRenderer.invoke('spaces:create', payload),
+  updateSpace: (id, patch) => ipcRenderer.invoke('spaces:update', id, patch),
+  deleteSpace: (id) => ipcRenderer.invoke('spaces:delete', id),
+  leaveSpace: (id) => ipcRenderer.invoke('spaces:leave', id),
+  joinSpaceByCode: (code) => ipcRenderer.invoke('spaces:joinByCode', code),
+  regenerateSpaceInviteCode: (id) => ipcRenderer.invoke('spaces:regenerateInviteCode', id),
+  getSpaceMembers: (id) => ipcRenderer.invoke('spaces:getMembers', id),
+  updateSpaceMemberRole: (spaceId, userId, role) => ipcRenderer.invoke('spaces:updateMemberRole', spaceId, userId, role),
+  removeSpaceMember: (spaceId, userId) => ipcRenderer.invoke('spaces:removeMember', spaceId, userId),
+  moveBatchToSpace: (batchId, targetSpaceId) => ipcRenderer.invoke('batches:moveToSpace', batchId, targetSpaceId),
+
+  cloudGetAuthState: () => ipcRenderer.invoke('cloud:getAuthState'),
+  cloudSignIn: (creds) => ipcRenderer.invoke('cloud:signIn', creds),
+  cloudSignUp: (creds) => ipcRenderer.invoke('cloud:signUp', creds),
+  cloudSignOut: () => ipcRenderer.invoke('cloud:signOut'),
+  cloudUpdateDisplayName: (name) => ipcRenderer.invoke('cloud:updateDisplayName', name),
+  cloudSetR2WorkerUrl: (url) => ipcRenderer.invoke('cloud:setR2WorkerUrl', url),
+  cloudSyncNow: () => ipcRenderer.invoke('cloud:syncNow'),
+  cloudGetPresence: () => ipcRenderer.invoke('cloud:getPresence'),
+  onCloudAuthChanged: (cb) => {
+    const listener = (_evt, auth) => cb(auth);
+    ipcRenderer.on('cloud:authChanged', listener);
+    return () => ipcRenderer.removeListener('cloud:authChanged', listener);
+  },
+  onCloudPresenceChanged: (cb) => {
+    const listener = (_evt, presence) => cb(presence);
+    ipcRenderer.on('cloud:presenceChanged', listener);
+    return () => ipcRenderer.removeListener('cloud:presenceChanged', listener);
+  },
+  onBatchSyncProgress: (cb) => {
+    const listener = (_evt, progress) => cb(progress);
+    ipcRenderer.on('batches:syncProgress', listener);
+    return () => ipcRenderer.removeListener('batches:syncProgress', listener);
+  },
+
   // Batches
   listBatches: () => ipcRenderer.invoke('batches:list'),
   createBatch: (payload) => ipcRenderer.invoke('batches:create', payload),

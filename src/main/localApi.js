@@ -42,7 +42,7 @@ function sendJson(res, status, data) {
   res.end(payload);
 }
 
-function startLocalApi({ store, onLibraryChanged, onOpenCard, port = DEFAULT_PORT }) {
+function startLocalApi({ store, cloudSync = null, onLibraryChanged, onOpenCard, port = DEFAULT_PORT }) {
   const server = http.createServer(async (req, res) => {
     try {
       if (req.method === 'OPTIONS') {
@@ -56,6 +56,44 @@ function startLocalApi({ store, onLibraryChanged, onOpenCard, port = DEFAULT_POR
 
       const urlObj = new URL(req.url, `http://127.0.0.1:${port}`);
       const pathname = decodeURIComponent(urlObj.pathname);
+
+      // Cached Cloud Shared Space media (Cloudflare R2 or Supabase Storage) with CORS for CardConjurer
+      if (req.method === 'GET' && pathname.startsWith('/cloud-media/') && cloudSync) {
+        const objectKey = pathname.slice('/cloud-media/'.length).replace(/^\/+/, '');
+        if (!objectKey || objectKey.includes('..')) {
+          res.writeHead(400, { 'Access-Control-Allow-Origin': '*' });
+          return res.end('Invalid media key');
+        }
+        try {
+          const abs = await cloudSync.ensureMediaCached(objectKey);
+          const ext = path.extname(abs).toLowerCase();
+          const stream = fs.createReadStream(abs);
+          stream.once('open', () => {
+            if (res.headersSent) return;
+            res.writeHead(200, {
+              'Content-Type': MIME_MAP[ext] || 'application/octet-stream',
+              'Access-Control-Allow-Origin': '*',
+              'Cache-Control': 'private, max-age=31536000, immutable',
+            });
+            stream.pipe(res);
+          });
+          stream.on('error', () => {
+            if (!res.headersSent) {
+              res.writeHead(404, { 'Access-Control-Allow-Origin': '*' });
+              res.end('Not found');
+            } else {
+              res.destroy();
+            }
+          });
+          res.on('close', () => {
+            if (!stream.destroyed) stream.destroy();
+          });
+          return;
+        } catch {
+          res.writeHead(404, { 'Access-Control-Allow-Origin': '*' });
+          return res.end('Not found');
+        }
+      }
 
       // Static local art & thumbnails with CORS enabled for CardConjurer canvas
       if (req.method === 'GET' && (pathname.startsWith('/art/') || pathname.startsWith('/thumbs/'))) {

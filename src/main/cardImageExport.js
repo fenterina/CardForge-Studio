@@ -140,7 +140,7 @@ async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCa
       }
       let title = id;
       try {
-        const card = getCard(id);
+        const card = await getCard(id);
         if (!card?.cardData) throw new Error('Saved card data is missing.');
         title = card.displayTitle;
         const payload = JSON.stringify(JSON.stringify(card.cardData));

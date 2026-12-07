@@ -3,7 +3,10 @@ const api = window.cardForge;
 const state = {
   view: 'library', // 'library' | 'editor' | 'browser'
   selectedBatchId: 'all',
+  selectedSpaceId: null,
   search: '',
+  spaces: [],
+  collapsedSpaces: new Set(JSON.parse(localStorage.getItem('cf_collapsed_spaces') || '[]')),
   batches: [],
   cards: [],
   selectedCards: new Set(),
@@ -15,8 +18,13 @@ const state = {
   currentBrowserUrl: 'https://www.google.com/',
   activeCardId: null,
   appInfo: null,
+  cloudAuth: { signedIn: false, connected: false, user: null, r2WorkerUrl: '', mediaProvider: 'Supabase Storage' },
+  presenceByCard: {},
   modalOpenCount: 0,
   openBatchMenuId: null,
+  openSpaceMenuId: null,
+  shareSpaceId: null,
+  authMode: 'signin',
 };
 
 // Elements
@@ -32,6 +40,7 @@ const els = {
   btnEditorUndo: document.getElementById('btn-editor-undo'),
   btnEditorRedo: document.getElementById('btn-editor-redo'),
   batchMenu: document.getElementById('batch-menu'),
+  spaceMenu: document.getElementById('space-menu'),
   btnWinMin: document.getElementById('btn-win-min'),
   btnWinMax: document.getElementById('btn-win-max'),
   btnWinClose: document.getElementById('btn-win-close'),
@@ -54,6 +63,11 @@ const els = {
   batchAllBtn: document.getElementById('batch-all-btn'),
   countAll: document.getElementById('count-all'),
   batchList: document.getElementById('batch-list'),
+  btnNewSpace: document.getElementById('btn-new-space'),
+  btnJoinSpace: document.getElementById('btn-join-space'),
+  btnCloudAccount: document.getElementById('btn-cloud-account'),
+  accountStatusDot: document.getElementById('account-status-dot'),
+  accountBtnLabel: document.getElementById('account-btn-label'),
   currentBatchTitle: document.getElementById('current-batch-title'),
   currentBatchDesc: document.getElementById('current-batch-desc'),
 
@@ -86,6 +100,16 @@ const els = {
   modalBatch: document.getElementById('modal-batch'),
   modalBatchTitle: document.getElementById('modal-batch-title'),
   formBatch: document.getElementById('form-batch'),
+
+  modalSpace: document.getElementById('modal-space'),
+  modalSpaceTitle: document.getElementById('modal-space-title'),
+  formSpace: document.getElementById('form-space'),
+  modalJoinSpace: document.getElementById('modal-join-space'),
+  formJoinSpace: document.getElementById('form-join-space'),
+  modalShareSpace: document.getElementById('modal-share-space'),
+  modalAccount: document.getElementById('modal-account'),
+  formAuth: document.getElementById('form-auth'),
+  formProfile: document.getElementById('form-profile'),
 
   modalApi: document.getElementById('modal-api'),
   infoApiUrl: document.getElementById('info-api-url'),
@@ -188,27 +212,42 @@ let refreshing = false;
 
 async function refreshData() {
   const version = ++refreshVersion;
-  if (displayedBatchId !== state.selectedBatchId) {
+  const viewKey = state.selectedSpaceId ? `space:${state.selectedSpaceId}` : state.selectedBatchId;
+  if (displayedBatchId !== viewKey) {
     state.selectedCards.clear();
     if (!state.selectionBusy) state.selectionMode = false;
-    displayedBatchId = state.selectedBatchId;
+    displayedBatchId = viewKey;
   }
   refreshing = true;
   renderSelection();
   try {
-    const [batches, filteredCards] = await Promise.all([
+    const [spaces, batches, filteredCards] = await Promise.all([
+      api.listSpaces(),
       api.listBatches(),
       api.listCards({
-        batchId: state.selectedBatchId,
+        spaceId: state.selectedSpaceId,
+        batchId: state.selectedSpaceId ? 'all' : state.selectedBatchId,
         search: state.search,
         ...currentLibraryFilters(),
       }),
     ]);
     if (version !== refreshVersion) return;
+    // Reset selection if the currently selected batch/space was deleted remotely
+    if (state.selectedBatchId !== 'all' && !state.selectedSpaceId && !batches.some((b) => b.id === state.selectedBatchId)) {
+      state.selectedBatchId = 'all';
+    }
+    if (state.selectedSpaceId && !spaces.some((s) => s.id === state.selectedSpaceId)) {
+      state.selectedSpaceId = null;
+      state.selectedBatchId = 'all';
+    }
     state.selectedCards = new Set(filteredCards.filter((card) => state.selectedCards.has(card.id)).map((card) => card.id));
+    state.spaces = spaces;
     state.batches = batches;
     state.cards = filteredCards;
-    els.countAll.textContent = String(batches.reduce((sum, batch) => sum + (batch.cardCount || 0), 0));
+    const localCount = batches
+      .filter((batch) => batch.kind !== 'cloud')
+      .reduce((sum, batch) => sum + (batch.cardCount || 0), 0);
+    els.countAll.textContent = String(localCount);
     renderBatches();
     renderCards();
   } catch (err) {
@@ -225,40 +264,161 @@ async function refreshData() {
   }
 }
 
+function saveCollapsedSpaces() {
+  try {
+    localStorage.setItem('cf_collapsed_spaces', JSON.stringify([...state.collapsedSpaces]));
+  } catch {}
+}
+
 function renderBatches() {
-  els.batchAllBtn.classList.toggle('is-active', state.selectedBatchId === 'all');
+  els.batchAllBtn.classList.toggle('is-active', state.selectedBatchId === 'all' && !state.selectedSpaceId);
   els.moveToBatch.replaceChildren(new Option('Move to…', ''), ...batchOptions());
 
-  els.batchList.innerHTML = state.batches
-    .map((b) => {
-      const active = state.selectedBatchId === b.id ? 'is-active' : '';
-      const menuOpen = state.openBatchMenuId === b.id ? 'is-menu-open' : '';
+  const spaceIconSvg = (isCloud) => isCloud
+    ? `<svg class="space-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+         <circle cx="7.5" cy="7.5" r="2.6"/><path d="M2.8 16a4.7 4.7 0 0 1 9.4 0"/>
+         <circle cx="13.8" cy="8" r="2.1"/><path d="M13 15.8h4.2a3.4 3.4 0 0 0-3.4-3.4c-.6 0-1.2.15-1.7.4"/>
+       </svg>`
+    : `<svg class="space-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+         <path d="M3 5.5A1.5 1.5 0 0 1 4.5 4h3.4l1.5 1.7h6.1A1.5 1.5 0 0 1 17 7.2v7.3a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9z"/>
+       </svg>`;
+
+  els.batchList.innerHTML = state.spaces
+    .map((space) => {
+      const isCloud = space.kind === 'cloud';
+      const canEdit = space.role !== 'viewer';
+      const collapsed = state.collapsedSpaces.has(space.id);
+      const isActiveSpace = state.selectedSpaceId === space.id;
+      const spaceMenuOpen = state.openSpaceMenuId === space.id;
+      const spaceBatches = state.batches.filter((b) => b.spaceId === space.id);
+
+      const batchesHtml = spaceBatches.length
+        ? spaceBatches
+            .map((b) => {
+              const active = !state.selectedSpaceId && state.selectedBatchId === b.id ? 'is-active' : '';
+              const menuOpen = state.openBatchMenuId === b.id ? 'is-menu-open' : '';
+              return `
+                <div class="batch-row ${active} ${menuOpen}" draggable="true" data-batch-row="${escapeHtml(b.id)}" data-space-id="${escapeHtml(space.id)}" data-batch-kind="${isCloud ? 'cloud' : 'local'}">
+                  <button class="batch-item ${active}" data-batch-id="${escapeHtml(b.id)}">
+                    <span class="batch-label">${escapeHtml(b.name)}</span>
+                    <span class="batch-count">${b.cardCount}</span>
+                  </button>
+                  <button class="batch-menu-btn" type="button" data-batch-menu="${escapeHtml(b.id)}" title="Batch options" aria-label="Batch options" aria-haspopup="menu" aria-expanded="${state.openBatchMenuId === b.id ? 'true' : 'false'}">
+                    <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                      <circle cx="10" cy="4.5" r="1.4" />
+                      <circle cx="10" cy="10" r="1.4" />
+                      <circle cx="10" cy="15.5" r="1.4" />
+                    </svg>
+                  </button>
+                </div>
+              `;
+            })
+            .join('')
+        : `<div class="space-empty-hint">${isCloud ? 'Drop a batch here to share' : 'No batches yet'}</div>`;
+
       return `
-        <div class="batch-row ${active} ${menuOpen}" data-batch-row="${escapeHtml(b.id)}">
-          <button class="batch-item ${active}" data-batch-id="${escapeHtml(b.id)}">
-            <span class="batch-label">${escapeHtml(b.name)}</span>
-            <span class="batch-count">${b.cardCount}</span>
-          </button>
-          <button class="batch-menu-btn" type="button" data-batch-menu="${escapeHtml(b.id)}" title="Batch options" aria-label="Batch options" aria-haspopup="menu" aria-expanded="${state.openBatchMenuId === b.id ? 'true' : 'false'}">
-            <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <circle cx="10" cy="4.5" r="1.4" />
-              <circle cx="10" cy="10" r="1.4" />
-              <circle cx="10" cy="15.5" r="1.4" />
-            </svg>
-          </button>
+        <div class="space-group ${isCloud ? 'is-cloud' : 'is-local'} ${collapsed ? 'is-collapsed' : ''}" data-space-group="${escapeHtml(space.id)}" data-space-kind="${isCloud ? 'cloud' : 'local'}">
+          <div class="space-header ${isActiveSpace ? 'is-active' : ''} ${spaceMenuOpen ? 'is-menu-open' : ''}">
+            <button type="button" class="space-toggle-btn" data-space-toggle="${escapeHtml(space.id)}" title="${escapeHtml(space.description || space.name)}">
+              <svg class="space-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 4.5 6 7.5 9 4.5" />
+              </svg>
+              ${spaceIconSvg(isCloud)}
+              <span class="space-name">${escapeHtml(space.name)}</span>
+              ${isCloud ? `<span class="space-badge">${space.role === 'viewer' ? 'View' : 'Shared'}</span>` : ''}
+            </button>
+            ${canEdit ? `<button type="button" class="space-action-btn" data-space-new-batch="${escapeHtml(space.id)}" title="New batch in ${escapeHtml(space.name)}" aria-label="New batch in ${escapeHtml(space.name)}">
+              <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+            </button>` : ''}
+            <button type="button" class="space-action-btn" data-space-menu="${escapeHtml(space.id)}" title="Space options" aria-label="Space options" aria-haspopup="menu">
+              <svg width="13" height="13" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <circle cx="10" cy="4.5" r="1.4" />
+                <circle cx="10" cy="10" r="1.4" />
+                <circle cx="10" cy="15.5" r="1.4" />
+              </svg>
+            </button>
+          </div>
+          <div class="space-batches">${batchesHtml}</div>
         </div>
       `;
     })
     .join('');
 
-  if (state.selectedBatchId === 'all') {
+  if (state.selectedSpaceId) {
+    const s = state.spaces.find((x) => x.id === state.selectedSpaceId);
+    els.currentBatchTitle.textContent = s ? s.name : 'Space';
+    els.currentBatchDesc.textContent = s?.kind === 'cloud'
+      ? `${s.description ? s.description + ' · ' : ''}Shared Space (${s.role}) · Live Sync`
+      : (s?.description || 'Local Space on this device');
+  } else if (state.selectedBatchId === 'all') {
     els.currentBatchTitle.textContent = 'All Works';
-    els.currentBatchDesc.textContent = 'Cards from all batches';
+    els.currentBatchDesc.textContent = 'Local cards across your device';
   } else {
     const b = state.batches.find((x) => x.id === state.selectedBatchId);
+    const parentSpace = b ? state.spaces.find((s) => s.id === b.spaceId) : null;
     els.currentBatchTitle.textContent = b ? b.name : 'Batch';
-    els.currentBatchDesc.textContent = b?.description || `${b?.cardCount || 0} card(s) in this batch`;
+    const prefix = parentSpace?.kind === 'cloud' ? `${parentSpace.name} (Shared · Live Sync) · ` : '';
+    els.currentBatchDesc.textContent = `${prefix}${b?.description || `${b?.cardCount || 0} card(s) in this batch`}`;
   }
+}
+
+function closeSpaceMenu() {
+  if (!state.openSpaceMenuId && els.spaceMenu.hidden) return;
+  state.openSpaceMenuId = null;
+  els.spaceMenu.hidden = true;
+  for (const hdr of els.batchList.querySelectorAll('.space-header.is-menu-open')) {
+    hdr.classList.remove('is-menu-open');
+  }
+}
+
+function openSpaceMenu(spaceId, anchorRect) {
+  if (state.openSpaceMenuId === spaceId && !els.spaceMenu.hidden) {
+    closeSpaceMenu();
+    return;
+  }
+  closeBatchMenu();
+  closeSpaceMenu();
+  const space = state.spaces.find((s) => s.id === spaceId);
+  if (!space) return;
+  state.openSpaceMenuId = spaceId;
+
+  const isCloud = space.kind === 'cloud';
+  const isOwner = space.role === 'owner';
+  const canEdit = space.role !== 'viewer';
+  const localCount = state.spaces.filter((s) => s.kind !== 'cloud').length;
+
+  const newBatchBtn = els.spaceMenu.querySelector('[data-space-menu-action="new-batch"]');
+  const shareBtn = els.spaceMenu.querySelector('[data-space-menu-action="share"]');
+  const renameBtn = els.spaceMenu.querySelector('[data-space-menu-action="rename"]');
+  const delBtn = els.spaceMenu.querySelector('[data-space-menu-action="delete"]');
+  const delLabel = document.getElementById('space-menu-delete-label');
+
+  if (newBatchBtn) newBatchBtn.hidden = !canEdit;
+  if (shareBtn) shareBtn.hidden = !isCloud;
+  if (renameBtn) renameBtn.hidden = !isOwner;
+  if (delBtn && delLabel) {
+    if (isCloud && !isOwner) {
+      delLabel.textContent = 'Leave Space';
+      delBtn.disabled = false;
+    } else {
+      delLabel.textContent = 'Delete Space';
+      delBtn.disabled = !isCloud && localCount <= 1;
+      delBtn.title = !isCloud && localCount <= 1 ? 'Cannot delete the only local space' : '';
+    }
+  }
+
+  const hdr = els.batchList.querySelector(`[data-space-group="${CSS.escape(spaceId)}"] .space-header`);
+  if (hdr) hdr.classList.add('is-menu-open');
+
+  els.spaceMenu.hidden = false;
+  const menuW = els.spaceMenu.offsetWidth || 188;
+  const menuH = els.spaceMenu.offsetHeight || 140;
+  let left = anchorRect.right - 8;
+  let top = anchorRect.bottom + 4;
+  if (left + menuW > window.innerWidth - 10) left = Math.max(10, anchorRect.left - menuW + anchorRect.width);
+  if (top + menuH > window.innerHeight - 10) top = Math.max(10, anchorRect.top - menuH - 4);
+  els.spaceMenu.style.left = `${Math.round(left)}px`;
+  els.spaceMenu.style.top = `${Math.round(top)}px`;
 }
 
 function closeBatchMenu() {
@@ -278,14 +438,22 @@ function openBatchMenu(batchId, anchorRect) {
     return;
   }
 
+  closeSpaceMenu();
   closeBatchMenu();
   state.openBatchMenuId = batchId;
 
-  const canDelete = state.batches.length > 1;
+  const batch = state.batches.find((x) => x.id === batchId);
+  const isCloud = batch?.kind === 'cloud';
+  const canEdit = !isCloud || batch?.role !== 'viewer';
+  const localCount = state.batches.filter((x) => x.kind !== 'cloud').length;
+  const canDelete = isCloud ? canEdit : localCount > 1;
+  const renameItem = els.batchMenu.querySelector('[data-batch-menu-action="rename"]');
+  if (renameItem) renameItem.hidden = !canEdit;
   const delItem = els.batchMenu.querySelector('[data-batch-menu-action="delete"]');
   if (delItem) {
+    delItem.hidden = isCloud && !canEdit;
     delItem.disabled = !canDelete;
-    delItem.title = canDelete ? '' : 'Cannot delete the only remaining batch';
+    delItem.title = canDelete ? '' : 'Cannot delete the only remaining local batch';
   }
 
   const row = els.batchList.querySelector(`[data-batch-row="${CSS.escape(batchId)}"]`);
@@ -402,6 +570,15 @@ function printPicker(card) {
     </div>`;
 }
 
+function cardThumbUrl(card, apiUrl) {
+  if (!card.hasThumb) return '';
+  if (card.kind === 'cloud' && card.thumbKey) {
+    const encoded = card.thumbKey.split('/').map(encodeURIComponent).join('/');
+    return `${apiUrl}/cloud-media/${encoded}?t=${encodeURIComponent(card.updatedAt || '')}`;
+  }
+  return `${apiUrl}/thumbs/${encodeURIComponent(card.thumbFile)}?t=${encodeURIComponent(card.updatedAt || '')}`;
+}
+
 function renderCards() {
   if (!state.cards.length) {
     els.cardsGrid.innerHTML = '';
@@ -415,8 +592,14 @@ function renderCards() {
   els.cardsGrid.innerHTML = state.cards
     .map((card) => {
       const title = escapeHtml(card.displayTitle);
-      const thumbHtml = card.hasThumb
-        ? `<img class="card-thumb-img" draggable="false" src="${apiUrl}/thumbs/${encodeURIComponent(card.thumbFile)}?t=${encodeURIComponent(card.updatedAt)}" alt="${title}" loading="lazy" />`
+      const isViewer = card.kind === 'cloud' && card.role === 'viewer';
+      const thumbSrc = cardThumbUrl(card, apiUrl);
+      const editors = state.presenceByCard[card.id] || card.editingBy || [];
+      const presenceHtml = editors.length
+        ? `<span class="presence-pill">Editing · ${escapeHtml(editors.map((u) => u.displayName).join(', '))}</span>`
+        : '';
+      const thumbHtml = thumbSrc
+        ? `<img class="card-thumb-img" draggable="false" src="${thumbSrc}" alt="${title}" loading="lazy" />`
         : `
           <div class="card-placeholder">
             <div class="placeholder-top">
@@ -431,7 +614,8 @@ function renderCards() {
         `;
 
       return `
-        <article class="card-tile" draggable="true" data-card-id="${escapeHtml(card.id)}">
+        <article class="card-tile" draggable="${isViewer ? 'false' : 'true'}" data-card-id="${escapeHtml(card.id)}">
+          ${presenceHtml}
           ${printPicker(card)}
           <label class="card-pick">
             <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${title}" />
@@ -439,7 +623,7 @@ function renderCards() {
           <button class="card-thumb-btn" data-action="open" data-card-id="${escapeHtml(card.id)}" title="Open in Card Editor">
             ${thumbHtml}
             <div class="thumb-hover-cta">
-              <span class="thumb-hover-badge">Edit in Studio</span>
+              <span class="thumb-hover-badge">${isViewer ? 'View in Studio' : 'Edit in Studio'}</span>
             </div>
           </button>
 
@@ -451,7 +635,7 @@ function renderCards() {
             <div class="card-time">${els.sortCards.value.startsWith('created') ? 'Created ' + formatCardDate(card.createdAt) : 'Saved ' + formatCardDate(card.updatedAt || card.createdAt)}</div>
 
             <div class="card-controls-row">
-              <select class="status-select" data-action="status" data-card-id="${escapeHtml(card.id)}" data-status="${escapeHtml(card.status)}" aria-label="Card status">
+              <select class="status-select" data-action="status" data-card-id="${escapeHtml(card.id)}" data-status="${escapeHtml(card.status)}" aria-label="Card status" ${isViewer ? 'disabled' : ''}>
                 <option value="draft" ${card.status === 'draft' ? 'selected' : ''}>Draft</option>
                 <option value="review" ${card.status === 'review' ? 'selected' : ''}>Review</option>
                 <option value="ready" ${card.status === 'ready' ? 'selected' : ''}>Ready</option>
@@ -459,10 +643,10 @@ function renderCards() {
               </select>
 
               <div class="tile-actions">
-                ${tileAction('details', 'Edit card details', card)}
-                ${tileAction('duplicate', 'Duplicate card', card)}
+                ${isViewer ? '' : tileAction('details', 'Edit card details', card)}
+                ${isViewer ? '' : tileAction('duplicate', 'Duplicate card', card)}
                 ${tileAction('download', 'Download PNG', card)}
-                ${tileAction('delete', 'Delete card', card)}
+                ${isViewer ? '' : tileAction('delete', 'Delete card', card)}
               </div>
             </div>
           </div>
@@ -473,7 +657,14 @@ function renderCards() {
 }
 
 function batchOptions() {
-  return state.batches.map((batch) => new Option(batch.name, batch.id));
+  const spaceName = new Map(state.spaces.map((s) => [s.id, s.name]));
+  return state.batches
+    .filter((b) => b.role !== 'viewer')
+    .map((batch) => {
+      const sName = spaceName.get(batch.spaceId);
+      const label = state.spaces.length > 1 && sName ? `${sName} / ${batch.name}` : batch.name;
+      return new Option(label, batch.id);
+    });
 }
 
 async function openCard(cardId) {
@@ -612,11 +803,37 @@ api.onBrowserState((bs) => {
 
 els.batchAllBtn.addEventListener('click', () => {
   closeBatchMenu();
+  closeSpaceMenu();
+  state.selectedSpaceId = null;
   state.selectedBatchId = 'all';
   refreshData();
 });
 
 els.batchList.addEventListener('click', (e) => {
+  const newBatchBtn = e.target.closest('[data-space-new-batch]');
+  if (newBatchBtn) {
+    e.stopPropagation();
+    openNewBatchModal(newBatchBtn.dataset.spaceNewBatch);
+    return;
+  }
+
+  const spaceMenuBtn = e.target.closest('[data-space-menu]');
+  if (spaceMenuBtn) {
+    e.stopPropagation();
+    openSpaceMenu(spaceMenuBtn.dataset.spaceMenu, spaceMenuBtn.getBoundingClientRect());
+    return;
+  }
+
+  const spaceToggle = e.target.closest('[data-space-toggle]');
+  if (spaceToggle) {
+    const sid = spaceToggle.dataset.spaceToggle;
+    if (state.collapsedSpaces.has(sid)) state.collapsedSpaces.delete(sid);
+    else state.collapsedSpaces.add(sid);
+    saveCollapsedSpaces();
+    renderBatches();
+    return;
+  }
+
   const menuBtn = e.target.closest('[data-batch-menu]');
   if (menuBtn) {
     e.stopPropagation();
@@ -627,6 +844,8 @@ els.batchList.addEventListener('click', (e) => {
   const item = e.target.closest('[data-batch-id]');
   if (item) {
     closeBatchMenu();
+    closeSpaceMenu();
+    state.selectedSpaceId = null;
     state.selectedBatchId = item.dataset.batchId;
     refreshData();
   }
@@ -634,15 +853,86 @@ els.batchList.addEventListener('click', (e) => {
 
 els.batchList.addEventListener('contextmenu', (e) => {
   const row = e.target.closest('[data-batch-row]');
-  if (!row) return;
-  e.preventDefault();
-  openBatchMenu(row.dataset.batchRow, {
-    left: e.clientX,
-    right: e.clientX + 8,
-    top: e.clientY,
-    bottom: e.clientY,
-    width: 8,
-  });
+  if (row) {
+    e.preventDefault();
+    openBatchMenu(row.dataset.batchRow, {
+      left: e.clientX,
+      right: e.clientX + 8,
+      top: e.clientY,
+      bottom: e.clientY,
+      width: 8,
+    });
+    return;
+  }
+  const spaceGroup = e.target.closest('[data-space-group]');
+  if (spaceGroup) {
+    e.preventDefault();
+    openSpaceMenu(spaceGroup.dataset.spaceGroup, {
+      left: e.clientX,
+      right: e.clientX + 8,
+      top: e.clientY,
+      bottom: e.clientY,
+      width: 8,
+    });
+  }
+});
+
+els.spaceMenu.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-space-menu-action]');
+  if (!btn || btn.disabled) return;
+  const action = btn.dataset.spaceMenuAction;
+  const spaceId = state.openSpaceMenuId;
+  closeSpaceMenu();
+  if (!spaceId) return;
+  const space = state.spaces.find((s) => s.id === spaceId);
+  if (!space) return;
+
+  if (action === 'new-batch') {
+    openNewBatchModal(spaceId);
+    return;
+  }
+  if (action === 'share') {
+    openShareSpaceModal(spaceId);
+    return;
+  }
+  if (action === 'rename') {
+    els.modalSpaceTitle.textContent = 'Rename Space';
+    els.formSpace.reset();
+    els.formSpace.elements.spaceId.value = space.id;
+    els.formSpace.elements.name.value = space.name;
+    els.formSpace.elements.description.value = space.description || '';
+    document.getElementById('space-kind-wrap').hidden = true;
+    document.getElementById('space-role-wrap').hidden = true;
+    document.getElementById('space-form-error').hidden = true;
+    openModal('modal-space');
+    return;
+  }
+  if (action === 'delete') {
+    if (space.kind === 'cloud' && space.role !== 'owner') {
+      if (!confirm(`Leave Shared Space "${space.name}"? You can rejoin anytime with an invite code.`)) return;
+      try {
+        await api.leaveSpace(space.id);
+        if (state.selectedSpaceId === space.id) state.selectedSpaceId = null;
+        showToast(`Left "${space.name}"`);
+        await refreshData();
+      } catch (err) {
+        showToast(err.message || 'Could not leave space', 5000);
+      }
+      return;
+    }
+    const msg = space.kind === 'cloud'
+      ? `Permanently delete Shared Space "${space.name}" and all its shared batches for everyone?`
+      : `Delete local Space "${space.name}"? Its batches will be kept and moved to another local space.`;
+    if (!confirm(msg)) return;
+    try {
+      await api.deleteSpace(space.id);
+      if (state.selectedSpaceId === space.id) state.selectedSpaceId = null;
+      showToast(`Deleted Space "${space.name}"`);
+      await refreshData();
+    } catch (err) {
+      showToast(err.message || 'Could not delete space', 5000);
+    }
+  }
 });
 
 els.batchMenu.addEventListener('click', async (e) => {
@@ -676,14 +966,23 @@ els.batchMenu.addEventListener('click', async (e) => {
   }
 
   if (action === 'delete') {
-    if (state.batches.length <= 1) {
-      showToast('Cannot delete the only remaining batch');
+    const isCloud = b.kind === 'cloud';
+    const localBatches = state.batches.filter((x) => x.kind !== 'cloud');
+    if (!isCloud && localBatches.length <= 1) {
+      showToast('Cannot delete the only remaining local batch');
       return;
     }
-    const fallback = state.batches.find((x) => x.id !== id);
-    const msg = b.cardCount > 0
-      ? `Delete batch "${b.name}"?\n\nIts ${b.cardCount} card(s) will be kept and moved to "${fallback?.name || 'another batch'}".`
-      : `Delete empty batch "${b.name}"?`;
+    let msg;
+    if (isCloud) {
+      msg = b.cardCount > 0
+        ? `Permanently delete shared batch "${b.name}" and its ${b.cardCount} card(s) for everyone in this Shared Space?`
+        : `Delete empty shared batch "${b.name}"?`;
+    } else {
+      const fallback = localBatches.find((x) => x.id !== id);
+      msg = b.cardCount > 0
+        ? `Delete batch "${b.name}"?\n\nIts ${b.cardCount} card(s) will be kept and moved to "${fallback?.name || 'another batch'}".`
+        : `Delete empty batch "${b.name}"?`;
+    }
     if (!confirm(msg)) return;
     try {
       await api.deleteBatch(id);
@@ -698,8 +997,14 @@ els.batchMenu.addEventListener('click', async (e) => {
   }
 });
 
-document.querySelector('.sidebar')?.addEventListener('scroll', closeBatchMenu);
-window.addEventListener('resize', closeBatchMenu);
+document.querySelector('.sidebar')?.addEventListener('scroll', () => {
+  closeBatchMenu();
+  closeSpaceMenu();
+});
+window.addEventListener('resize', () => {
+  closeBatchMenu();
+  closeSpaceMenu();
+});
 
 let searchTimer = null;
 els.searchInput.addEventListener('input', () => {
@@ -772,8 +1077,11 @@ els.moveToBatch.addEventListener('change', () => {
 });
 
 const cardDragType = 'application/x-cardforge-cards';
+const batchDragType = 'application/x-cardforge-batch';
 let draggedCards = null;
+let draggedBatch = null;
 let dropRow = null;
+let dropSpaceGroup = null;
 
 function highlightDropRow(row) {
   if (row === dropRow) return;
@@ -782,10 +1090,23 @@ function highlightDropRow(row) {
   dropRow = row;
 }
 
+function highlightDropSpace(group) {
+  if (group === dropSpaceGroup) return;
+  dropSpaceGroup?.classList.remove('is-batch-drop-target');
+  group?.classList.add('is-batch-drop-target');
+  dropSpaceGroup = group;
+}
+
 function endCardDrag() {
   draggedCards = null;
   highlightDropRow(null);
   els.viewLibrary.classList.remove('is-dragging');
+}
+
+function endBatchDrag() {
+  if (draggedBatch?.rowEl) draggedBatch.rowEl.classList.remove('is-batch-dragging');
+  draggedBatch = null;
+  highlightDropSpace(null);
 }
 
 els.cardsGrid.addEventListener('pointerdown', (e) => {
@@ -812,6 +1133,24 @@ els.cardsGrid.addEventListener('dragstart', (e) => {
 });
 els.cardsGrid.addEventListener('dragend', endCardDrag);
 
+// Drag Batches across Spaces (Local -> Shared Space for instant teammate sync, Shared -> Local, etc.)
+els.batchList.addEventListener('dragstart', (e) => {
+  const row = e.target.closest('[data-batch-row]');
+  if (!row || refreshing || state.selectionBusy) return;
+  closeBatchMenu();
+  closeSpaceMenu();
+  draggedBatch = {
+    batchId: row.dataset.batchRow,
+    sourceSpaceId: row.dataset.spaceId,
+    kind: row.dataset.batchKind,
+    rowEl: row,
+  };
+  row.classList.add('is-batch-dragging');
+  e.dataTransfer.setData(batchDragType, JSON.stringify({ batchId: draggedBatch.batchId }));
+  e.dataTransfer.effectAllowed = 'move';
+});
+els.batchList.addEventListener('dragend', endBatchDrag);
+
 function destinationRow(e) {
   if (!draggedCards || refreshing || state.selectionBusy || !e.dataTransfer.types.includes(cardDragType)) return null;
   const row = e.target.closest('[data-batch-row]');
@@ -819,7 +1158,52 @@ function destinationRow(e) {
   return row;
 }
 
+function destinationSpaceGroup(e) {
+  if (!draggedBatch || refreshing || state.selectionBusy || !e.dataTransfer.types.includes(batchDragType)) return null;
+  const group = e.target.closest('[data-space-group]');
+  if (!group || group.dataset.spaceGroup === draggedBatch.sourceSpaceId) return null;
+  const targetSpace = state.spaces.find((s) => s.id === group.dataset.spaceGroup);
+  if (!targetSpace || targetSpace.role === 'viewer') return null;
+  return group;
+}
+
+async function moveBatchIntoSpace(batchId, targetSpaceId) {
+  const batch = state.batches.find((b) => b.id === batchId);
+  const targetSpace = state.spaces.find((s) => s.id === targetSpaceId);
+  if (!batch || !targetSpace) return;
+  if (batch.kind !== 'cloud' && targetSpace.kind === 'cloud') {
+    showToast(`Sharing "${batch.name}" to ${targetSpace.name}…`, 8000);
+  }
+  try {
+    const res = await api.moveBatchToSpace(batchId, targetSpaceId);
+    if (res?.kind === 'shared') {
+      state.selectedSpaceId = null;
+      state.selectedBatchId = res.batchId;
+      state.collapsedSpaces.delete(targetSpaceId);
+      saveCollapsedSpaces();
+      showToast(`Shared "${batch.name}" (${res.count} card${res.count === 1 ? '' : 's'}) to ${res.spaceName} — workmates can see it now!`, 5500);
+    } else if (res?.copiedToLocal) {
+      state.selectedSpaceId = null;
+      state.selectedBatchId = res.batchId;
+      showToast(`Copied "${batch.name}" into ${res.spaceName} (local copy)`, 4500);
+    } else if (res?.moved) {
+      showToast(`Moved "${batch.name}" to ${res.spaceName}`);
+    }
+    await refreshData();
+  } catch (err) {
+    showToast(err.message || 'Could not move batch to space', 6000);
+  }
+}
+
 els.batchList.addEventListener('dragover', (e) => {
+  if (draggedBatch) {
+    const group = destinationSpaceGroup(e);
+    highlightDropSpace(group);
+    if (!group) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    return;
+  }
   const row = destinationRow(e);
   highlightDropRow(row);
   if (!row) return;
@@ -827,9 +1211,20 @@ els.batchList.addEventListener('dragover', (e) => {
   e.dataTransfer.dropEffect = 'move';
 });
 els.batchList.addEventListener('dragleave', (e) => {
-  if (!dropRow?.contains(e.relatedTarget)) highlightDropRow(null);
+  if (dropRow && !dropRow.contains(e.relatedTarget)) highlightDropRow(null);
+  if (dropSpaceGroup && !dropSpaceGroup.contains(e.relatedTarget)) highlightDropSpace(null);
 });
 els.batchList.addEventListener('drop', (e) => {
+  if (draggedBatch) {
+    const group = destinationSpaceGroup(e);
+    if (!group) return;
+    e.preventDefault();
+    const { batchId } = draggedBatch;
+    const targetSpaceId = group.dataset.spaceGroup;
+    endBatchDrag();
+    moveBatchIntoSpace(batchId, targetSpaceId);
+    return;
+  }
   const row = destinationRow(e);
   if (!row) return;
   e.preventDefault();
@@ -1096,11 +1491,353 @@ els.formNewCard.elements.newBatchName.addEventListener('input', (e) => e.target.
 document.getElementById('btn-new-card').addEventListener('click', openNewCardModal);
 document.getElementById('btn-empty-new').addEventListener('click', openNewCardModal);
 
-document.getElementById('btn-new-batch').addEventListener('click', () => {
+function openNewBatchModal(spaceId = null) {
   els.modalBatchTitle.textContent = 'New Batch';
   els.formBatch.reset();
   els.formBatch.elements.batchId.value = '';
+  els.formBatch.elements.spaceId.value = spaceId || state.selectedSpaceId || state.spaces[0]?.id || '';
   openModal('modal-batch');
+}
+
+function renderCloudAccountUi(auth) {
+  state.cloudAuth = auth || state.cloudAuth;
+  const signedIn = Boolean(state.cloudAuth?.signedIn);
+  const online = signedIn && Boolean(state.cloudAuth?.connected);
+  if (els.accountStatusDot) els.accountStatusDot.classList.toggle('is-online', online);
+  if (els.accountBtnLabel) {
+    els.accountBtnLabel.textContent = signedIn
+      ? (state.cloudAuth.user?.displayName || state.cloudAuth.user?.email || 'Account')
+      : 'Sign in to Share';
+  }
+  const signedOutView = document.getElementById('account-signed-out-view');
+  const signedInView = document.getElementById('account-signed-in-view');
+  if (signedOutView) signedOutView.hidden = signedIn;
+  if (signedInView) signedInView.hidden = !signedIn;
+  if (signedIn) {
+    document.getElementById('account-profile-email').textContent = state.cloudAuth.user?.email || '';
+    document.getElementById('account-sync-status').textContent =
+      `${online ? 'Realtime sync active' : 'Connecting…'} · Media: ${state.cloudAuth.mediaProvider || 'Supabase Storage'}`;
+    const nameInput = document.getElementById('profile-display-name');
+    if (nameInput && document.activeElement !== nameInput) {
+      nameInput.value = state.cloudAuth.user?.displayName || '';
+    }
+  }
+  const r2Input = document.getElementById('settings-r2-url');
+  if (r2Input && document.activeElement !== r2Input) {
+    r2Input.value = state.cloudAuth.r2WorkerUrl || '';
+  }
+}
+
+function setAuthMode(mode) {
+  state.authMode = mode === 'signup' ? 'signup' : 'signin';
+  document.getElementById('auth-tab-signin').classList.toggle('is-active', state.authMode === 'signin');
+  document.getElementById('auth-tab-signup').classList.toggle('is-active', state.authMode === 'signup');
+  document.getElementById('auth-name-field').hidden = state.authMode !== 'signup';
+  document.getElementById('btn-auth-submit').textContent = state.authMode === 'signup' ? 'Create Account' : 'Sign In';
+  document.getElementById('auth-error').hidden = true;
+  document.getElementById('auth-info').hidden = true;
+}
+
+function openAccountModal(mode = 'signin') {
+  renderCloudAccountUi(state.cloudAuth);
+  setAuthMode(mode);
+  openModal('modal-account');
+}
+
+async function openShareSpaceModal(spaceId) {
+  const space = state.spaces.find((s) => s.id === spaceId);
+  if (!space || space.kind !== 'cloud') return;
+  state.shareSpaceId = spaceId;
+  const isOwner = space.role === 'owner';
+  document.getElementById('modal-share-space-title').textContent = `Share "${space.name}"`;
+  document.getElementById('share-invite-code').textContent = space.inviteCode || '—';
+  document.getElementById('btn-rotate-invite-code').hidden = !isOwner;
+  document.getElementById('share-default-role-row').hidden = !isOwner;
+  document.getElementById('share-default-role').value = space.defaultInviteRole || 'editor';
+  document.getElementById('btn-leave-shared-space').hidden = isOwner;
+  document.getElementById('share-space-error').hidden = true;
+  openModal('modal-share-space');
+  await refreshShareMembersList(spaceId, isOwner);
+}
+
+async function refreshShareMembersList(spaceId, isOwner) {
+  const listEl = document.getElementById('share-members-list');
+  listEl.innerHTML = '<div class="space-empty-hint">Loading members…</div>';
+  try {
+    const members = await api.getSpaceMembers(spaceId);
+    listEl.innerHTML = members
+      .map((m) => `
+        <div class="member-row" data-member-id="${escapeHtml(m.user_id)}">
+          <div class="member-info">
+            <span class="member-name">${escapeHtml(m.display_name || 'Member')}</span>
+            <span class="member-email">${escapeHtml(m.email || '')}</span>
+          </div>
+          <div class="member-actions">
+            ${isOwner && m.role !== 'owner'
+              ? `<select class="select-input" data-member-role="${escapeHtml(m.user_id)}" aria-label="Role">
+                   <option value="editor" ${m.role === 'editor' ? 'selected' : ''}>Editor</option>
+                   <option value="viewer" ${m.role === 'viewer' ? 'selected' : ''}>Viewer</option>
+                 </select>
+                 <button type="button" class="btn btn-ghost is-danger-text" data-member-remove="${escapeHtml(m.user_id)}">Remove</button>`
+              : `<span class="member-role-badge">${escapeHtml(m.role)}</span>`}
+          </div>
+        </div>
+      `)
+      .join('');
+  } catch (err) {
+    listEl.innerHTML = `<div class="form-error">${escapeHtml(err.message || 'Could not load members')}</div>`;
+  }
+}
+
+els.btnCloudAccount?.addEventListener('click', () => openAccountModal('signin'));
+
+els.btnNewSpace?.addEventListener('click', () => {
+  els.modalSpaceTitle.textContent = 'New Space';
+  els.formSpace.reset();
+  els.formSpace.elements.spaceId.value = '';
+  document.getElementById('space-kind-wrap').hidden = false;
+  document.getElementById('space-role-wrap').hidden = false;
+  els.formSpace.elements.kind.value = state.cloudAuth.signedIn ? 'cloud' : 'local';
+  document.getElementById('space-role-wrap').hidden = els.formSpace.elements.kind.value !== 'cloud';
+  document.getElementById('space-form-error').hidden = true;
+  openModal('modal-space');
+});
+
+els.formSpace?.elements.kind.addEventListener('change', () => {
+  document.getElementById('space-role-wrap').hidden = els.formSpace.elements.kind.value !== 'cloud';
+});
+
+els.btnJoinSpace?.addEventListener('click', () => {
+  if (!state.cloudAuth.signedIn) {
+    showToast('Sign in first to join a Shared Space', 3500);
+    openAccountModal('signin');
+    return;
+  }
+  els.formJoinSpace.reset();
+  document.getElementById('join-space-error').hidden = true;
+  openModal('modal-join-space');
+});
+
+for (const tab of document.querySelectorAll('[data-auth-mode]')) {
+  tab.addEventListener('click', () => setAuthMode(tab.dataset.authMode));
+}
+
+els.formAuth?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(els.formAuth);
+  const errEl = document.getElementById('auth-error');
+  const infoEl = document.getElementById('auth-info');
+  const submitBtn = document.getElementById('btn-auth-submit');
+  errEl.hidden = true;
+  infoEl.hidden = true;
+  submitBtn.disabled = true;
+  try {
+    const payload = {
+      email: String(fd.get('email') || '').trim(),
+      password: String(fd.get('password') || ''),
+      displayName: String(fd.get('displayName') || '').trim(),
+    };
+    const res = state.authMode === 'signup'
+      ? await api.cloudSignUp(payload)
+      : await api.cloudSignIn(payload);
+    if (res?.needsConfirmation) {
+      infoEl.textContent = res.message;
+      infoEl.hidden = false;
+      return;
+    }
+    renderCloudAccountUi(res.auth);
+    els.formAuth.reset();
+    closeModal('modal-account');
+    showToast(`Signed in as ${res.auth?.user?.displayName || payload.email}`);
+    await refreshData();
+  } catch (err) {
+    errEl.textContent = err.message || 'Authentication failed';
+    errEl.hidden = false;
+  } finally {
+    submitBtn.disabled = false;
+  }
+});
+
+els.formProfile?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = document.getElementById('profile-display-name').value.trim();
+  if (!name) return;
+  try {
+    const auth = await api.cloudUpdateDisplayName(name);
+    renderCloudAccountUi(auth);
+    showToast('Display name updated');
+  } catch (err) {
+    showToast(err.message || 'Could not update display name', 5000);
+  }
+});
+
+document.getElementById('btn-cloud-sync-now')?.addEventListener('click', async () => {
+  try {
+    const auth = await api.cloudSyncNow();
+    renderCloudAccountUi(auth);
+    showToast('Synced Shared Spaces');
+  } catch (err) {
+    showToast(err.message || 'Sync failed', 5000);
+  }
+});
+
+document.getElementById('btn-cloud-signout')?.addEventListener('click', async () => {
+  try {
+    const res = await api.cloudSignOut();
+    renderCloudAccountUi(res.auth);
+    state.selectedSpaceId = null;
+    state.selectedBatchId = 'all';
+    closeModal('modal-account');
+    showToast('Signed out');
+    await refreshData();
+  } catch (err) {
+    showToast(err.message || 'Could not sign out', 5000);
+  }
+});
+
+els.formSpace?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(els.formSpace);
+  const spaceId = String(fd.get('spaceId') || '');
+  const name = String(fd.get('name') || '').trim();
+  const description = String(fd.get('description') || '').trim();
+  const kind = String(fd.get('kind') || 'local');
+  const defaultInviteRole = String(fd.get('defaultInviteRole') || 'editor');
+  const errEl = document.getElementById('space-form-error');
+  errEl.hidden = true;
+
+  if (!spaceId && kind === 'cloud' && !state.cloudAuth.signedIn) {
+    closeModal('modal-space');
+    showToast('Sign in first to create a Shared Space', 3500);
+    openAccountModal('signin');
+    return;
+  }
+
+  try {
+    if (spaceId) {
+      await api.updateSpace(spaceId, { name, description });
+      showToast(`Updated Space "${name}"`);
+      closeModal('modal-space');
+      await refreshData();
+    } else {
+      const created = await api.createSpace({ name, description, kind, defaultInviteRole });
+      closeModal('modal-space');
+      await refreshData();
+      if (created?.kind === 'cloud') {
+        showToast(`Created Shared Space "${created.name}"`);
+        openShareSpaceModal(created.id);
+      } else {
+        showToast(`Created Space "${created.name}"`);
+      }
+    }
+  } catch (err) {
+    errEl.textContent = err.message || 'Could not save Space';
+    errEl.hidden = false;
+  }
+});
+
+els.formJoinSpace?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const code = String(new FormData(els.formJoinSpace).get('code') || '').trim();
+  const errEl = document.getElementById('join-space-error');
+  errEl.hidden = true;
+  try {
+    const joined = await api.joinSpaceByCode(code);
+    closeModal('modal-join-space');
+    state.collapsedSpaces.delete(joined.id);
+    saveCollapsedSpaces();
+    showToast(`Joined Shared Space "${joined.name}"!`);
+    await refreshData();
+  } catch (err) {
+    errEl.textContent = err.message || 'Could not join Space';
+    errEl.hidden = false;
+  }
+});
+
+document.getElementById('btn-copy-invite-code')?.addEventListener('click', async () => {
+  const code = document.getElementById('share-invite-code').textContent.trim();
+  if (!code || code === '—') return;
+  try {
+    await navigator.clipboard.writeText(code);
+    showToast(`Copied invite code ${code}`);
+  } catch {
+    showToast(code);
+  }
+});
+
+document.getElementById('btn-rotate-invite-code')?.addEventListener('click', async () => {
+  if (!state.shareSpaceId) return;
+  try {
+    const nextCode = await api.regenerateSpaceInviteCode(state.shareSpaceId);
+    document.getElementById('share-invite-code').textContent = nextCode;
+    showToast(`Generated new invite code: ${nextCode}`);
+    await refreshData();
+  } catch (err) {
+    showToast(err.message || 'Could not rotate code', 5000);
+  }
+});
+
+document.getElementById('share-default-role')?.addEventListener('change', async (e) => {
+  if (!state.shareSpaceId) return;
+  try {
+    await api.updateSpace(state.shareSpaceId, { defaultInviteRole: e.target.value });
+    showToast(`Default invite access set to ${e.target.value}`);
+    await refreshData();
+  } catch (err) {
+    showToast(err.message || 'Could not update invite role', 5000);
+  }
+});
+
+document.getElementById('share-members-list')?.addEventListener('change', async (e) => {
+  const sel = e.target.closest('[data-member-role]');
+  if (!sel || !state.shareSpaceId) return;
+  try {
+    await api.updateSpaceMemberRole(state.shareSpaceId, sel.dataset.memberRole, sel.value);
+    showToast('Updated member role');
+  } catch (err) {
+    showToast(err.message || 'Could not update role', 5000);
+  }
+});
+
+document.getElementById('share-members-list')?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-member-remove]');
+  if (!btn || !state.shareSpaceId) return;
+  if (!confirm('Remove this member from the Shared Space?')) return;
+  try {
+    await api.removeSpaceMember(state.shareSpaceId, btn.dataset.memberRemove);
+    await refreshShareMembersList(state.shareSpaceId, true);
+    showToast('Removed member');
+  } catch (err) {
+    showToast(err.message || 'Could not remove member', 5000);
+  }
+});
+
+document.getElementById('btn-leave-shared-space')?.addEventListener('click', async () => {
+  if (!state.shareSpaceId) return;
+  if (!confirm('Leave this Shared Space?')) return;
+  try {
+    await api.leaveSpace(state.shareSpaceId);
+    closeModal('modal-share-space');
+    state.selectedSpaceId = null;
+    state.selectedBatchId = 'all';
+    showToast('Left Shared Space');
+    await refreshData();
+  } catch (err) {
+    showToast(err.message || 'Could not leave space', 5000);
+  }
+});
+
+document.getElementById('btn-save-r2-url')?.addEventListener('click', async () => {
+  const input = document.getElementById('settings-r2-url');
+  const errEl = document.getElementById('settings-error');
+  errEl.textContent = '';
+  try {
+    const saved = await api.cloudSetR2WorkerUrl(input.value);
+    input.value = saved;
+    showToast(saved ? 'Cloudflare R2 media Worker connected!' : 'Using Supabase Storage for cloud media');
+  } catch (err) {
+    errEl.textContent = err.message || 'Invalid R2 Worker URL';
+  }
 });
 
 async function handleImport() {
@@ -1232,25 +1969,38 @@ els.formBatch.addEventListener('submit', async (e) => {
   e.preventDefault();
   const fd = new FormData(els.formBatch);
   const id = fd.get('batchId');
+  const spaceId = fd.get('spaceId') || null;
   const name = fd.get('name');
   const description = fd.get('description');
 
-  if (id) {
-    await api.updateBatch(id, { name, description });
-    showToast(`Updated batch "${name}"`);
-  } else {
-    const batch = await api.createBatch({ name, description });
-    state.selectedBatchId = batch.id;
-    showToast(`Created batch "${batch.name}"`);
+  try {
+    if (id) {
+      await api.updateBatch(id, { name, description });
+      showToast(`Updated batch "${name}"`);
+    } else {
+      const batch = await api.createBatch({ name, description, spaceId });
+      state.selectedSpaceId = null;
+      state.selectedBatchId = batch.id;
+      if (batch.spaceId) {
+        state.collapsedSpaces.delete(batch.spaceId);
+        saveCollapsedSpaces();
+      }
+      showToast(`Created batch "${batch.name}"`);
+    }
+    closeModal('modal-batch');
+    await refreshData();
+  } catch (err) {
+    showToast(err.message || 'Could not save batch', 5000);
   }
-  closeModal('modal-batch');
-  await refreshData();
 });
 
-// Close modal buttons & overlay click & Escape & batch menu outside click
+// Close modal buttons & overlay click & Escape & batch/space menu outside click
 document.addEventListener('click', (e) => {
   if (!els.batchMenu.hidden && !e.target.closest('#batch-menu') && !e.target.closest('[data-batch-menu]')) {
     closeBatchMenu();
+  }
+  if (!els.spaceMenu.hidden && !e.target.closest('#space-menu') && !e.target.closest('[data-space-menu]')) {
+    closeSpaceMenu();
   }
   const closeBtn = e.target.closest('[data-close-modal]');
   if (closeBtn) {
@@ -1282,7 +2032,8 @@ document.addEventListener('keydown', (e) => {
       return;
     }
     closeBatchMenu();
-    for (const id of ['modal-new-card', 'modal-batch', 'modal-api']) {
+    closeSpaceMenu();
+    for (const id of ['modal-new-card', 'modal-batch', 'modal-space', 'modal-join-space', 'modal-share-space', 'modal-account', 'modal-api']) {
       closeModal(id);
     }
   }
@@ -1352,6 +2103,19 @@ api.onEditorSaveShortcut(() => {
 
 api.onEditorHistoryState((history) => {
   renderEditorHistory(history);
+});
+
+api.onCloudAuthChanged((auth) => {
+  renderCloudAccountUi(auth);
+});
+
+api.onCloudPresenceChanged((presence) => {
+  state.presenceByCard = presence || {};
+  if (state.view === 'library') renderCards();
+});
+
+api.onBatchSyncProgress(({ label, current, total }) => {
+  if (total > 0) showToast(`${label} (${current}/${total})…`, 4000);
 });
 
 // Custom window controls
@@ -1425,12 +2189,16 @@ api.onWindowMaximizedChanged(syncWindowMaxIcon);
   document.getElementById('btn-filter').disabled = false;
   document.getElementById('update-version').textContent = `CardForge Studio ${state.appInfo.version}`;
   renderUpdateState(await api.updateAction('state'));
-  const [isMax, history] = await Promise.all([
+  const [isMax, history, cloudAuth, presence] = await Promise.all([
     api.isWindowMaximized(),
     api.getEditorHistoryState(),
+    api.cloudGetAuthState(),
+    api.cloudGetPresence(),
     refreshData(),
     refreshBrowserState(),
   ]);
+  if (cloudAuth) renderCloudAccountUi(cloudAuth);
+  if (presence) state.presenceByCard = presence;
   if (history) renderEditorHistory(history);
   syncWindowMaxIcon(isMax);
 })();

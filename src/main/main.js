@@ -1,10 +1,11 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativeImage, safeStorage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const { AppUpdates } = require('./appUpdates');
 const { LibraryStore, safeFileName, getDisplayTitle } = require('./libraryStore');
+const { CloudSyncService } = require('./cloudSync');
 const { syncNicknameLayout } = require('./nicknameLayout');
 const { fitNewArt } = require('./fitNewArt');
 const { alignFrameLayout, frameLayouts } = require('./frameLayout');
@@ -26,12 +27,14 @@ const EDITOR_HISTORY_SCRIPT = fs.readFileSync(path.join(__dirname, 'editorHistor
 let mainWindow = null;
 let editorView = null;
 let store = null;
+let cloudSync = null;
 let apiPort = DEFAULT_PORT;
 let apiServer = null;
 let editorVisible = false;
 let browserVisible = false;
 let editorReady = false;
 let activeCardId = null;
+let activeCardRevision = null;
 let editorZoomFactor = 1.0;
 let editorHistoryState = { canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 };
 
@@ -372,6 +375,9 @@ function setEditorVisible(visible) {
   if (editorVisible) {
     browserVisible = false;
     syncBrowserTabVisibility();
+    if (activeCardId) cloudSync?.setEditingCard(activeCardId);
+  } else {
+    cloudSync?.setEditingCard(null);
   }
   if (!editorView) return;
   editorView.setVisible(editorVisible);
@@ -431,6 +437,9 @@ function hydrateArtSource(cardData) {
   if (typeof clone.artSource === 'string' && clone.artSource.startsWith('local-art://')) {
     const fname = clone.artSource.replace('local-art://', '');
     clone.artSource = `http://127.0.0.1:${apiPort}/art/${encodeURIComponent(fname)}`;
+  } else if (typeof clone.artSource === 'string' && clone.artSource.startsWith('cloud-art://')) {
+    const key = clone.artSource.replace('cloud-art://', '');
+    clone.artSource = `http://127.0.0.1:${apiPort}/cloud-media/${key.split('/').map(encodeURIComponent).join('/')}`;
   }
   return clone;
 }
@@ -537,13 +546,18 @@ async function captureEditorImage(format) {
 }
 
 async function openCardInEditor(cardId) {
-  const card = store.getCard(cardId);
+  const isCloud = Boolean(cloudSync?.hasCard(cardId));
+  const card = isCloud ? await cloudSync.getCard(cardId) : store.getCard(cardId);
   if (!card || !card.cardData) return false;
 
   activeCardId = card.id;
+  activeCardRevision = isCloud ? (card.revision || 1) : null;
   setEditorVisible(true);
+  cloudSync?.setEditingCard(isCloud ? card.id : null);
   mainWindow?.webContents.send('editor:cardChanged', {
     cardId: card.id,
+    kind: isCloud ? 'cloud' : 'local',
+    role: isCloud ? (cloudSync.spaces.get(card.spaceId)?.role || 'viewer') : 'owner',
     printType: card.printType,
     title: card.displayTitle,
     batchId: card.batchId,
@@ -647,14 +661,18 @@ async function openCardInEditor(cardId) {
     mainWindow?.webContents.send('editor:status', { state: 'ready', message: `Editing "${card.displayTitle}"` });
 
     // Auto-generate thumbnail if missing after frame images settle
-    if (!card.hasThumb) {
+    if (!card.hasThumb && (!isCloud || cloudSync.canEditSpace(card.spaceId))) {
       setTimeout(async () => {
         if (activeCardId !== card.id) return;
         try {
           const snap = await captureEditorSnapshot(420);
           if (snap.thumbDataUrl) {
-            store.updateCard(card.id, { thumbDataUrl: snap.thumbDataUrl });
-            mainWindow?.webContents.send('library:changed');
+            if (isCloud) {
+              await cloudSync.updateCard(card.id, { thumbDataUrl: snap.thumbDataUrl }, { force: true });
+            } else {
+              store.updateCard(card.id, { thumbDataUrl: snap.thumbDataUrl });
+              mainWindow?.webContents.send('library:changed');
+            }
           }
         } catch {
           // Ignore background thumbnail errors
@@ -1163,29 +1181,182 @@ function registerIpc(updates) {
   });
   ipcMain.handle('window:isMaximized', () => Boolean(mainWindow?.isMaximized()));
 
-  // Batches
-  ipcMain.handle('batches:list', () => store.listBatches());
-  ipcMain.handle('batches:create', (_e, payload) => store.createBatch(payload));
-  ipcMain.handle('batches:update', (_e, id, patch) => store.updateBatch(id, patch));
-  ipcMain.handle('batches:delete', (_e, id) => store.deleteBatch(id));
+  // Spaces & Cloud Sync
+  ipcMain.handle('spaces:list', () => [
+    ...store.listSpaces(),
+    ...(cloudSync ? cloudSync.listSpaces() : []),
+  ]);
+  ipcMain.handle('spaces:create', async (_e, payload) => {
+    if (payload?.kind === 'cloud') {
+      return cloudSync.createSharedSpace(payload);
+    }
+    return store.createSpace(payload || {});
+  });
+  ipcMain.handle('spaces:update', async (_e, id, patch) => {
+    if (cloudSync?.hasSpace(id)) return cloudSync.updateSharedSpace(id, patch);
+    return store.updateSpace(id, patch);
+  });
+  ipcMain.handle('spaces:delete', async (_e, id) => {
+    if (cloudSync?.hasSpace(id)) return cloudSync.deleteSharedSpace(id);
+    return store.deleteSpace(id);
+  });
+  ipcMain.handle('spaces:leave', async (_e, id) => cloudSync.leaveSharedSpace(id));
+  ipcMain.handle('spaces:joinByCode', async (_e, code) => cloudSync.joinSpaceByCode(code));
+  ipcMain.handle('spaces:regenerateInviteCode', async (_e, id) => cloudSync.regenerateInviteCode(id));
+  ipcMain.handle('spaces:getMembers', async (_e, id) => cloudSync.getSpaceMembers(id));
+  ipcMain.handle('spaces:updateMemberRole', async (_e, spaceId, userId, role) => cloudSync.updateMemberRole(spaceId, userId, role));
+  ipcMain.handle('spaces:removeMember', async (_e, spaceId, userId) => cloudSync.removeSpaceMember(spaceId, userId));
 
-  // Cards
-  ipcMain.handle('cards:list', (_e, filters) => store.listCards(filters));
-  ipcMain.handle('cards:create', (_e, spec) => store.createCard(spec));
-  ipcMain.handle('cards:move', (_e, ids, targetBatchId, sourceBatchId) => store.moveCards(ids, targetBatchId, sourceBatchId));
-  ipcMain.handle('cards:update', (_e, id, patch) => store.updateCard(id, patch));
-  ipcMain.handle('cards:setPrintType', (_e, id, value) => store.setPrintType(id, value));
-  ipcMain.handle('cards:duplicate', (_e, id, targetBatchId) => store.duplicateCard(id, targetBatchId));
-  const deleteSelectedCards = (ids, batchId) => {
-    const result = store.deleteCards(ids, batchId);
+  ipcMain.handle('batches:moveToSpace', async (_e, batchId, targetSpaceId) => {
+    const srcIsCloud = Boolean(cloudSync?.hasBatch(batchId));
+    const dstIsCloud = Boolean(cloudSync?.hasSpace(targetSpaceId));
+
+    // Local Space -> Local Space
+    if (!srcIsCloud && !dstIsCloud) {
+      return store.moveBatchToSpace(batchId, targetSpaceId);
+    }
+
+    // Cloud Space -> Cloud Space
+    if (srcIsCloud && dstIsCloud) {
+      return cloudSync.moveBatchToSpace(batchId, targetSpaceId);
+    }
+
+    // Local Batch -> Shared Space (upload & publish live, then remove local copy only after verified)
+    if (!srcIsCloud && dstIsCloud) {
+      const localBatch = store.listBatches().find((b) => b.id === batchId);
+      if (!localBatch) throw new Error('Batch not found.');
+      const localCards = store.listCards({ batchId }).map((meta) => store.getCard(meta.id)).filter(Boolean);
+      const published = await cloudSync.publishLocalBatchToSpace({
+        localBatch,
+        localCards,
+        targetSpaceId,
+        onProgress: (current, total) => {
+          mainWindow?.webContents.send('batches:syncProgress', {
+            label: `Sharing "${localBatch.name}"`,
+            current,
+            total,
+          });
+        },
+      });
+      // Safe cleanup of local batch copy only AFTER cloud upload succeeded
+      store.deleteBatch(batchId, { removeCards: true });
+      return { moved: true, kind: 'shared', ...published };
+    }
+
+    // Shared Batch -> Local Space (creates a safe local copy so teammates keep the shared batch intact)
+    const payload = await cloudSync.downloadBatchForLocalCopy(batchId);
+    const localSpaces = store.listSpaces();
+    const targetLocal = localSpaces.find((s) => s.id === targetSpaceId);
+    if (!targetLocal) throw new Error('Destination local space not found.');
+    const imported = store.importBatchCopy({
+      spaceId: targetSpaceId,
+      name: payload.name,
+      description: payload.description,
+      cards: payload.cards,
+    });
+    return {
+      moved: true,
+      copiedToLocal: true,
+      batchId: imported.batch.id,
+      count: imported.count,
+      spaceName: targetLocal.name,
+    };
+  });
+
+  ipcMain.handle('cloud:getAuthState', () => cloudSync.getAuthState());
+  ipcMain.handle('cloud:signIn', (_e, creds) => cloudSync.signIn(creds));
+  ipcMain.handle('cloud:signUp', (_e, creds) => cloudSync.signUp(creds));
+  ipcMain.handle('cloud:signOut', () => cloudSync.signOut());
+  ipcMain.handle('cloud:updateDisplayName', (_e, name) => cloudSync.updateDisplayName(name));
+  ipcMain.handle('cloud:setR2WorkerUrl', (_e, url) => cloudSync.setR2WorkerUrl(url));
+  ipcMain.handle('cloud:syncNow', async () => {
+    await cloudSync.refreshAll();
+    cloudSync.syncSubscriptions();
+    mainWindow?.webContents.send('library:changed');
+    return cloudSync.getAuthState();
+  });
+  ipcMain.handle('cloud:getPresence', () => cloudSync.getPresenceSnapshot());
+
+  // Batches (Local + Shared)
+  ipcMain.handle('batches:list', () => [
+    ...store.listBatches(),
+    ...(cloudSync ? cloudSync.listBatches() : []),
+  ]);
+  ipcMain.handle('batches:create', async (_e, payload) => {
+    if (payload?.spaceId && cloudSync?.hasSpace(payload.spaceId)) {
+      return cloudSync.createBatch(payload);
+    }
+    return store.createBatch(payload || {});
+  });
+  ipcMain.handle('batches:update', async (_e, id, patch) => {
+    if (cloudSync?.hasBatch(id)) return cloudSync.updateBatch(id, patch);
+    return store.updateBatch(id, patch);
+  });
+  ipcMain.handle('batches:delete', async (_e, id) => {
+    if (cloudSync?.hasBatch(id)) return cloudSync.deleteBatch(id);
+    return store.deleteBatch(id);
+  });
+
+  // Cards (Local + Shared)
+  ipcMain.handle('cards:list', (_e, filters = {}) => {
+    const { spaceId, batchId } = filters || {};
+    if (batchId && batchId !== 'all') {
+      if (cloudSync?.hasBatch(batchId)) return cloudSync.listCards(filters);
+      return store.listCards(filters);
+    }
+    if (spaceId) {
+      if (cloudSync?.hasSpace(spaceId)) return cloudSync.listCards(filters);
+      return store.listCards(filters);
+    }
+    // "All Works" shows all local cards (Personal/local spaces stay local)
+    return store.listCards(filters);
+  });
+  ipcMain.handle('cards:create', async (_e, spec) => {
+    if ((spec?.batchId && cloudSync?.hasBatch(spec.batchId)) || (spec?.spaceId && cloudSync?.hasSpace(spec.spaceId))) {
+      return cloudSync.createCard(spec);
+    }
+    return store.createCard(spec);
+  });
+  ipcMain.handle('cards:move', async (_e, ids, targetBatchId, sourceBatchId) => {
+    if (cloudSync?.hasBatch(targetBatchId)) {
+      return cloudSync.moveCards(ids, targetBatchId);
+    }
+    return store.moveCards(ids, targetBatchId, sourceBatchId);
+  });
+  ipcMain.handle('cards:update', async (_e, id, patch) => {
+    if (cloudSync?.hasCard(id)) return cloudSync.updateCard(id, patch);
+    return store.updateCard(id, patch);
+  });
+  ipcMain.handle('cards:setPrintType', async (_e, id, value) => {
+    if (cloudSync?.hasCard(id)) return cloudSync.setPrintType(id, value);
+    return store.setPrintType(id, value);
+  });
+  ipcMain.handle('cards:duplicate', async (_e, id, targetBatchId) => {
+    if (cloudSync?.hasCard(id)) return cloudSync.duplicateCard(id, targetBatchId);
+    return store.duplicateCard(id, targetBatchId);
+  });
+  const deleteSelectedCards = async (ids, batchId) => {
+    const cloudIds = ids.filter((id) => cloudSync?.hasCard(id));
+    const localIds = ids.filter((id) => !cloudSync?.hasCard(id));
+    let count = 0;
+    if (cloudIds.length) {
+      const res = await cloudSync.deleteCards(cloudIds);
+      count += res.count || 0;
+    }
+    if (localIds.length) {
+      const res = store.deleteCards(localIds, batchId);
+      count += res.count || 0;
+    }
     if (ids.includes(activeCardId)) {
       activeCardId = null;
+      activeCardRevision = null;
+      cloudSync?.setEditingCard(null);
       mainWindow?.webContents.send('editor:cardChanged', { cardId: null });
     }
-    return result;
+    return { count };
   };
-  ipcMain.handle('cards:delete', (_e, id) => {
-    deleteSelectedCards([id]);
+  ipcMain.handle('cards:delete', async (_e, id) => {
+    await deleteSelectedCards([id]);
     return { deleted: id };
   });
   ipcMain.handle('cards:deleteSelected', (_e, ids, batchId) => deleteSelectedCards(ids, batchId));
@@ -1219,9 +1390,10 @@ function registerIpc(updates) {
     if (!Array.isArray(ids) || !ids.length) throw new Error('Select at least one card.');
     downloading = true;
     try {
-      const cards = new Map(store.readIndex().cards.map((card) => [card.id, card]));
+      const localCardsMap = new Map(store.readIndex().cards.map((card) => [card.id, card]));
+      const getMeta = (id) => (cloudSync?.hasCard(id) ? cloudSync.cards.get(id) : localCardsMap.get(id));
       const uniqueIds = [...new Set(ids)];
-      const selected = uniqueIds.filter((id) => printFolder(cards.get(id)?.printType));
+      const selected = uniqueIds.filter((id) => printFolder(getMeta(id)?.printType));
       if (!selected.length) return { savedIds: [], skippedCount: uniqueIds.length, failedCount: 0 };
       const directory = await resolveDownloadDirectory();
       if (!directory) return { canceled: true };
@@ -1233,9 +1405,9 @@ function registerIpc(updates) {
       const { savedIds, skippedIds, failures, connectionError } = await downloadCardImages({
         parent: mainWindow, editorUrl: CARDCONJURER_URL, waitForEditorReady,
         directory, ids: selected, format, showCollectorInfo,
-        getMetadata: (id) => store.readIndex().cards.find((card) => card.id === id),
-        getCard: (id) => {
-          const card = store.getCard(id);
+        getMetadata: (id) => (cloudSync?.hasCard(id) ? cloudSync.cards.get(id) : store.readIndex().cards.find((card) => card.id === id)),
+        getCard: async (id) => {
+          const card = cloudSync?.hasCard(id) ? await cloudSync.getCard(id) : store.getCard(id);
           if (card?.cardData) card.cardData = hydrateArtSource(card.cardData);
           return card;
         },
@@ -1282,9 +1454,37 @@ function registerIpc(updates) {
   });
 
   ipcMain.handle('dialog:exportBatchBundle', async (_e, batchId) => {
+    const sort = store.getSettings().libraryFilters?.sort;
+    if (cloudSync?.hasBatch(batchId)) {
+      const batch = cloudSync.batches.get(batchId);
+      const cards = cloudSync.listCards({ batchId, sort });
+      if (!cards.length) return { canceled: true, reason: 'No cards in batch' };
+      const res = await dialog.showSaveDialog(mainWindow, {
+        title: 'Export Batch (.cardconjurer)',
+        defaultPath: path.join(store.exportsDir, `${safeFileName(batch?.name || 'batch')}.cardconjurer`),
+        filters: [{ name: 'CardConjurer File', extensions: ['cardconjurer'] }],
+      });
+      if (res.canceled || !res.filePath) return { canceled: true };
+      const bundle = [];
+      for (const meta of cards) {
+        const card = await cloudSync.getCard(meta.id);
+        if (!card?.cardData) continue;
+        const data = JSON.parse(JSON.stringify(card.cardData));
+        if (card.artKey) {
+          try {
+            const abs = await cloudSync.ensureMediaCached(card.artKey);
+            const ext = path.extname(abs).toLowerCase().replace('.', '');
+            const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
+            data.artSource = `data:${mime};base64,${fs.readFileSync(abs).toString('base64')}`;
+          } catch {}
+        }
+        bundle.push({ key: card.displayTitle, data });
+      }
+      fs.writeFileSync(res.filePath, JSON.stringify(bundle, null, 2), 'utf8');
+      return { count: bundle.length, outPath: res.filePath };
+    }
     const batches = store.listBatches();
     const batch = batches.find((b) => b.id === batchId);
-    const sort = store.getSettings().libraryFilters?.sort;
     const cards = store.listCards({ batchId, sort });
     if (!cards.length) return { canceled: true, reason: 'No cards in batch' };
 
@@ -1319,8 +1519,21 @@ function registerIpc(updates) {
   async function saveCurrentCard(opts) {
     const targetId = opts.cardId || activeCardId;
     const initialActiveId = activeCardId;
-    const findTarget = () => store.readIndex().cards.find((card) => card.id === targetId);
-    let printType = findTarget()?.printType;
+    const isCloudTarget = Boolean(
+      (targetId && cloudSync?.hasCard(targetId)) ||
+      (!targetId && opts.batchId && cloudSync?.hasBatch(opts.batchId))
+    );
+    const findTarget = () => {
+      if (!targetId) return null;
+      return isCloudTarget
+        ? cloudSync.cards.get(targetId)
+        : store.readIndex().cards.find((card) => card.id === targetId);
+    };
+    const initialTarget = findTarget();
+    if (isCloudTarget && initialTarget && !cloudSync.canEditSpace(initialTarget.spaceId)) {
+      throw new Error('You have view-only access in this Shared Space.');
+    }
+    let printType = initialTarget?.printType;
     if (!printFolder(printType)) {
       const { response } = await dialog.showMessageBox(mainWindow, {
         type: 'question', title: 'Save to Batch', message: 'Choose a print type for this card',
@@ -1336,7 +1549,50 @@ function registerIpc(updates) {
       throw new Error('The active card changed. Try saving again.');
     }
     let saved;
-    if (current) {
+    if (isCloudTarget) {
+      if (current) {
+        const patch = {
+          printType: printFolder(current.printType) ? current.printType : printType,
+          title: snap.title || undefined,
+          cardData: snap.cardData,
+          thumbDataUrl: snap.thumbDataUrl,
+          ...(opts.batchId ? { batchId: opts.batchId } : {}),
+          ...(opts.status ? { status: opts.status } : {}),
+        };
+        try {
+          saved = await cloudSync.updateCard(targetId, patch, { expectedRevision: activeCardRevision });
+        } catch (err) {
+          if (err.code === 'CARD_CONFLICT' && mainWindow) {
+            const { response } = await dialog.showMessageBox(mainWindow, {
+              type: 'warning',
+              title: 'Shared Card Conflict',
+              message: 'A teammate saved a newer version of this card.',
+              detail: 'Overwrite their changes with your version, or cancel to keep theirs?',
+              buttons: ['Cancel', 'Overwrite with my version'],
+              defaultId: 0,
+              cancelId: 0,
+            });
+            if (response !== 1) return null;
+            saved = await cloudSync.updateCard(targetId, patch, { force: true });
+          } else {
+            throw err;
+          }
+        }
+        activeCardRevision = saved.revision;
+      } else {
+        saved = await cloudSync.createCard({
+          printType,
+          batchId: opts.batchId,
+          title: snap.title || 'Untitled Card',
+          cardData: snap.cardData,
+          thumbDataUrl: snap.thumbDataUrl,
+          status: opts.status || 'draft',
+        });
+        activeCardId = saved.id;
+        activeCardRevision = saved.revision;
+        cloudSync.setEditingCard(saved.id);
+      }
+    } else if (current) {
       saved = store.updateCard(targetId, {
         printType: printFolder(current.printType) ? current.printType : printType,
         title: snap.title || undefined,
@@ -1355,9 +1611,11 @@ function registerIpc(updates) {
         status: opts.status || 'draft',
       });
       activeCardId = saved.id;
+      activeCardRevision = null;
     }
     mainWindow?.webContents.send('editor:cardChanged', {
       cardId: saved.id,
+      kind: isCloudTarget ? 'cloud' : 'local',
       printType: saved.printType,
       title: saved.displayTitle,
       batchId: saved.batchId,
@@ -1369,7 +1627,7 @@ function registerIpc(updates) {
 
   async function exportEditorImage(format) {
     const id = activeCardId;
-    const findCard = () => store.readIndex().cards.find((card) => card.id === id);
+    const findCard = () => (cloudSync?.hasCard(id) ? cloudSync.cards.get(id) : store.readIndex().cards.find((card) => card.id === id));
     if (!printFolder(findCard()?.printType)) {
       throw new Error('Save the card to a batch and choose its print type in the library before downloading.');
     }
@@ -1415,6 +1673,8 @@ function registerIpc(updates) {
 
   ipcMain.handle('editor:resetBlank', () => {
     activeCardId = null;
+    activeCardRevision = null;
+    cloudSync?.setEditingCard(null);
     broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
     editorView?.webContents.loadURL(CARDCONJURER_URL);
     mainWindow?.webContents.send('editor:cardChanged', { cardId: null, title: 'New Unsaved Card' });
@@ -1529,6 +1789,15 @@ app.whenReady().then(async () => {
     : null;
 
   store = new LibraryStore(libraryDir, seedDir);
+  cloudSync = new CloudSyncService({
+    rootDir: libraryDir,
+    store,
+    safeStorage,
+    nativeImage,
+    onLibraryChanged: () => mainWindow?.webContents.send('library:changed'),
+    onAuthChanged: (auth) => mainWindow?.webContents.send('cloud:authChanged', auth),
+    onPresenceChanged: (presence) => mainWindow?.webContents.send('cloud:presenceChanged', presence),
+  });
   const initialSettings = store.getSettings();
   editorZoomFactor = clampEditorZoom(initialSettings.editorZoom ?? 1.0);
   browserTabs = Array.isArray(initialSettings.browserTabs) ? initialSettings.browserTabs : [];
@@ -1536,6 +1805,7 @@ app.whenReady().then(async () => {
 
   const started = await startLocalApi({
     store,
+    cloudSync,
     port: DEFAULT_PORT,
     onLibraryChanged: () => {
       mainWindow?.webContents.send('library:changed');
@@ -1558,6 +1828,7 @@ app.whenReady().then(async () => {
   const updates = new AppUpdates(updater, portable, (state) => mainWindow?.webContents.send('updates:state', state));
   registerIpc(updates);
   createWindow();
+  cloudSync.init().catch(() => {});
   if (updater) {
     const firstCheck = setTimeout(() => updates.check(), 4000);
     const periodicCheck = setInterval(() => updates.check(), 4 * 60 * 60 * 1000);

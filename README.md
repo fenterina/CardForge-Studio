@@ -28,6 +28,11 @@ The portable edition shows **View update** in the title bar. It opens the releas
 
 ## Features
 
+- **Spaces & Shared Spaces (Instant Teammate Sync):** Organize batches inside collapsible **Spaces** (just like projects/folders). Your **Personal** Space stays 100% local on your device. Sign in to create a **Shared Space**, share its invite code (`CF-XXXX-XXXX`) with workmates (`Editor` or `Viewer` access), and **drag any batch directly onto a Shared Space** in the sidebar — your workmates see the new batch and edits in real time via Supabase Realtime, with live **"Editing · Name"** presence pills and revision conflict protection.
+- **Drag Batches Across Spaces & Drag Cards Across Batches:** Drag any batch row onto another Space in the sidebar to reorganize locally or publish straight to a Shared Space (dragging a Shared batch back to a Local Space creates a safe local copy). Drag cards onto any batch row to move cards.
+- **Cloudflare R2 + Supabase Free-Tier Media Architecture:** Shared card metadata, auth, and instant Realtime sync run on **Supabase**, while artwork and compressed thumbnails work out of the box with Supabase Storage and support a one-command **Cloudflare R2** media proxy (`cloudflare/media-worker/`) for **10 GB free storage and \$0 egress** (5,000+ shared cards).
+- **Filter-Ordered Downloads:** Batch image downloads (`PNG`, `JPEG`, `WebP`) and `.cardconjurer` exports strictly follow your active library filter and sort order regardless of which order you clicked card checkboxes.
+- **Antigravity-Inspired Monochrome Studio UI:** Neutral obsidian/charcoal theme, crisp Inter typography, monochrome primary controls, and matching monochrome app icons.
 - Borderless frames use white text for the title, type, rules, and flavor. Full-Art Translucent uses white for the type, rules, and flavor with a dark title. These defaults follow the displayed frame as you edit and export. Inline font-color codes still take precedence.
 - Standard, full-art, and borderless frames share layout rules across the editor and downloads. The rules box follows the frame’s type bar. New artwork fits the art window by default. You can then pan or zoom it, and **Save to Batch** keeps that crop.
 - In **New Card**, choose an existing batch or **Create new batch…**, enter its name, and set the **Print Type**. Both **Add to Batch** and **Create & Open in Editor** save those choices. Canceling leaves the batch list as it was.
@@ -70,6 +75,19 @@ To build Windows downloads locally, run one of these commands from the project f
 1. Bump the version in `package.json` and `package-lock.json`, then commit and push the release source.
 2. On Windows, run `npm run release:windows` with a GitHub release token in the `GH_TOKEN` environment variable. The command builds the x64 artifacts and uploads them to a draft release in this repository.
 3. Check that the draft contains the setup executable, its `.blockmap`, `latest.yml`, and the portable executable from the same build. Publish it as the latest stable release under the matching `vX.Y.Z` tag. Installed apps discover it on their next check.
+
+### Cloudflare R2 Media Worker (Optional — 10 GB Free Image Storage, \$0 Egress)
+
+Shared Spaces work immediately out of the box using Supabase's private `cardforge-media` storage bucket. To upgrade shared image storage to **Cloudflare R2 (10 GB free / \$0 bandwidth)** for 5,000+ shared cards:
+
+```bash
+cd cloudflare/media-worker
+npx wrangler login
+npx wrangler r2 bucket create cardforge-media
+npx wrangler deploy
+```
+
+Copy the deployed `https://cardforge-media.<your-subdomain>.workers.dev` URL into **CardForge Studio → Settings → Cloudflare R2 Media Worker URL** and click **Save**. The Worker verifies Space membership and edit roles directly against Supabase RLS using each user's JWT — no R2 credentials are ever stored in the desktop app.
 
 ### Local REST API (`http://127.0.0.1:47821`)
 

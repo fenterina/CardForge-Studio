@@ -168,13 +168,20 @@
         </div>
 
         <div class="sidebar-header">
-          <span class="sidebar-title">Batches</span>
-          <button id="btn-new-batch" class="btn-mini" title="Create new batch">+ New</button>
+          <span class="sidebar-title">Spaces</span>
+          <div class="sidebar-header-actions">
+            <button id="btn-join-space" class="btn-mini" type="button" title="Join a Shared Space with invite code">Join</button>
+            <button id="btn-new-space" class="btn-mini" type="button" title="Create a new Space">+ Space</button>
+          </div>
         </div>
 
-        <div id="batch-list" class="batch-list"></div>
+        <div id="batch-list" class="space-tree"></div>
 
         <div class="sidebar-footer">
+          <button id="btn-cloud-account" class="sidebar-util account-util" type="button">
+            <span id="account-status-dot" class="sync-dot" aria-hidden="true"></span>
+            <span id="account-btn-label" class="account-btn-label">Sign in to Share</span>
+          </button>
           <button id="btn-settings" class="sidebar-util" type="button" aria-haspopup="dialog">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
               <path d="M3 6h4m4 0h6M3 14h8m4 0h2" stroke-linecap="round"/>
@@ -472,6 +479,16 @@
           </div>
           <button type="button" id="settings-update-action" class="btn btn-secondary">Check for updates</button>
         </div>
+        <div class="settings-cloud-r2">
+          <label class="field">
+            <span>Cloudflare R2 Media Worker URL (Optional)</span>
+            <div class="file-picker-row">
+              <input id="settings-r2-url" type="url" placeholder="https://cardforge-media.your-subdomain.workers.dev" />
+              <button type="button" id="btn-save-r2-url" class="btn btn-secondary">Save</button>
+            </div>
+          </label>
+          <p id="settings-r2-hint" class="field-hint">Leave blank to use Supabase Storage automatically, or paste your Cloudflare R2 Worker URL for 10 GB free image storage.</p>
+        </div>
       <div class="modal-footer">
         <button type="button" id="choose-download-directory" class="btn btn-secondary">Choose folder…</button>
         <button type="submit" class="btn btn-primary">Done</button>
@@ -515,6 +532,7 @@
       </div>
       <form id="form-batch" class="modal-body">
         <input type="hidden" name="batchId" />
+        <input type="hidden" name="spaceId" />
         <label class="field">
           <span>Batch Name</span>
           <input name="name" type="text" required />
@@ -528,6 +546,167 @@
           <button type="submit" class="btn btn-primary">Save Batch</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Create / Rename Space Modal -->
+  <div id="modal-space" class="modal-overlay" hidden>
+    <div class="modal-dialog modal-sm" role="dialog" aria-modal="true" aria-labelledby="modal-space-title">
+      <div class="modal-header">
+        <h2 id="modal-space-title">New Space</h2>
+        <button class="btn-close" data-close-modal="modal-space" aria-label="Close">×</button>
+      </div>
+      <form id="form-space" class="modal-body">
+        <input type="hidden" name="spaceId" />
+        <label class="field">
+          <span>Space Name</span>
+          <input name="name" type="text" required placeholder="e.g. YVOCanvas Team" />
+        </label>
+        <label class="field">
+          <span>Description (Optional)</span>
+          <input name="description" type="text" placeholder="Shared batches for proofing and editing" />
+        </label>
+        <div id="space-kind-wrap" class="field">
+          <span>Space Type</span>
+          <select name="kind">
+            <option value="cloud">Shared Space (Cloud + Instant Sync)</option>
+            <option value="local">Local Space (This device only)</option>
+          </select>
+        </div>
+        <div id="space-role-wrap" class="field">
+          <span>Default Access for Invited Workmates</span>
+          <select name="defaultInviteRole">
+            <option value="editor">Can Edit (create, edit &amp; download cards)</option>
+            <option value="viewer">View Only (review &amp; download PNGs)</option>
+          </select>
+        </div>
+        <p id="space-form-hint" class="field-hint">Drag any batch onto a Shared Space to sync it live with your workmates.</p>
+        <p id="space-form-error" class="form-error" role="alert" hidden></p>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-space">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Space</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Join Shared Space Modal -->
+  <div id="modal-join-space" class="modal-overlay" hidden>
+    <div class="modal-dialog modal-sm" role="dialog" aria-modal="true" aria-labelledby="modal-join-space-title">
+      <div class="modal-header">
+        <h2 id="modal-join-space-title">Join Shared Space</h2>
+        <button class="btn-close" data-close-modal="modal-join-space" aria-label="Close">×</button>
+      </div>
+      <form id="form-join-space" class="modal-body">
+        <label class="field">
+          <span>Space Invite Code</span>
+          <input name="code" type="text" required placeholder="CF-XXXX-XXXX" autocomplete="off" spellcheck="false" />
+        </label>
+        <p class="field-hint">Ask your workmate for their Space invite code. Shared batches will appear live in your sidebar.</p>
+        <p id="join-space-error" class="form-error" role="alert" hidden></p>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-join-space">Cancel</button>
+          <button type="submit" class="btn btn-primary">Join Space</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Share & Manage Space Modal -->
+  <div id="modal-share-space" class="modal-overlay" hidden>
+    <div class="modal-dialog modal-md" role="dialog" aria-modal="true" aria-labelledby="modal-share-space-title">
+      <div class="modal-header">
+        <h2 id="modal-share-space-title">Share Space</h2>
+        <button class="btn-close" data-close-modal="modal-share-space" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="share-code-box">
+          <div>
+            <span class="kv-label">Invite Code (share with your workmates)</span>
+            <div id="share-invite-code" class="share-code-value">CF-XXXX-XXXX</div>
+          </div>
+          <div class="share-code-actions">
+            <button type="button" id="btn-copy-invite-code" class="btn btn-primary">Copy Code</button>
+            <button type="button" id="btn-rotate-invite-code" class="btn btn-ghost" title="Generate a new code">Rotate</button>
+          </div>
+        </div>
+        <div id="share-default-role-row" class="filter-field">
+          <span>New members join as</span>
+          <select id="share-default-role" class="select-input">
+            <option value="editor">Editor</option>
+            <option value="viewer">Viewer</option>
+          </select>
+        </div>
+        <div class="field">
+          <span>Members</span>
+          <div id="share-members-list" class="members-list"></div>
+        </div>
+        <p id="share-space-error" class="form-error" role="alert" hidden></p>
+        <div class="modal-footer">
+          <button type="button" id="btn-leave-shared-space" class="btn btn-ghost is-danger-text" hidden>Leave Space</button>
+          <button type="button" class="btn btn-primary" data-close-modal="modal-share-space">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cloud Account Modal (Sign In / Sign Up / Profile) -->
+  <div id="modal-account" class="modal-overlay" hidden>
+    <div class="modal-dialog modal-sm" role="dialog" aria-modal="true" aria-labelledby="modal-account-title">
+      <div class="modal-header">
+        <h2 id="modal-account-title">Cloud Sync Account</h2>
+        <button class="btn-close" data-close-modal="modal-account" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="account-signed-out-view">
+          <div class="auth-mode-tabs" role="tablist">
+            <button type="button" id="auth-tab-signin" class="auth-tab is-active" data-auth-mode="signin">Sign In</button>
+            <button type="button" id="auth-tab-signup" class="auth-tab" data-auth-mode="signup">Create Account</button>
+          </div>
+          <form id="form-auth" class="modal-body-inner">
+            <label id="auth-name-field" class="field" hidden>
+              <span>Your Name</span>
+              <input name="displayName" type="text" placeholder="e.g. Francis" />
+            </label>
+            <label class="field">
+              <span>Email</span>
+              <input name="email" type="email" required autocomplete="email" />
+            </label>
+            <label class="field">
+              <span>Password</span>
+              <input name="password" type="password" required minlength="6" autocomplete="current-password" />
+            </label>
+            <p class="field-hint">Personal batches stay 100% local on this device. Sign in to create or join Shared Spaces with instant sync.</p>
+            <p id="auth-error" class="form-error" role="alert" hidden></p>
+            <p id="auth-info" class="field-hint" hidden></p>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-ghost" data-close-modal="modal-account">Cancel</button>
+              <button type="submit" id="btn-auth-submit" class="btn btn-primary">Sign In</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="account-signed-in-view" hidden>
+          <div class="info-kv">
+            <span class="kv-label">Signed in as</span>
+            <strong id="account-profile-email"></strong>
+            <span id="account-sync-status" class="field-hint"></span>
+          </div>
+          <form id="form-profile" class="modal-body-inner">
+            <label class="field">
+              <span>Display Name (shown to teammates)</span>
+              <div class="file-picker-row">
+                <input id="profile-display-name" name="displayName" type="text" required />
+                <button type="submit" class="btn btn-secondary">Save</button>
+              </div>
+            </label>
+          </form>
+          <div class="modal-footer">
+            <button type="button" id="btn-cloud-sync-now" class="btn btn-secondary">Sync Now</button>
+            <button type="button" id="btn-cloud-signout" class="btn btn-ghost is-danger-text">Sign Out</button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -563,6 +742,36 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- Space 3-dot Dropdown Menu -->
+  <div id="space-menu" class="context-menu" role="menu" hidden>
+    <button type="button" class="context-menu-item" role="menuitem" data-space-menu-action="new-batch">
+      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+      </svg>
+      <span>New Batch in Space</span>
+    </button>
+    <button type="button" class="context-menu-item" role="menuitem" data-space-menu-action="share">
+      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <circle cx="14.5" cy="5" r="2.2" stroke="currentColor" stroke-width="1.5" />
+        <circle cx="5.5" cy="10" r="2.2" stroke="currentColor" stroke-width="1.5" />
+        <circle cx="14.5" cy="15" r="2.2" stroke="currentColor" stroke-width="1.5" />
+        <path d="M7.5 9l5-2.8M7.5 11l5 2.8" stroke="currentColor" stroke-width="1.5" />
+      </svg>
+      <span>Share &amp; Members</span>
+    </button>
+    <button type="button" class="context-menu-item" role="menuitem" data-space-menu-action="rename">
+      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <path d="M13.8 3.2l3 3L7.2 15.8 3.5 16.5l.7-3.7 9.6-9.6z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+      </svg>
+      <span>Rename Space</span>
+    </button>
+    <div class="context-menu-divider" role="separator"></div>
+    <button type="button" class="context-menu-item is-danger" role="menuitem" data-space-menu-action="delete">
+      <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-delete"/></svg>
+      <span id="space-menu-delete-label">Delete Space</span>
+    </button>
   </div>
 
   <!-- Batch 3-dot Dropdown Menu -->

@@ -6,14 +6,30 @@ const { buildCardData, inferStyleFromVersion } = require('./cardBuilder');
 const { syncNicknameLayout } = require('./nicknameLayout');
 const { alignFrameLayout } = require('./frameLayout');
 
+const DEFAULT_LOCAL_SPACE_ID = 'space_personal';
+
 function uid(prefix) {
   return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
 }
 
-function makeBatch(name, description, now) {
+function makeSpace(name, description, now) {
   return {
-    id: uid('batch'), name, description,
-    createdAt: now, updatedAt: now,
+    id: uid('space'),
+    name,
+    description,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function makeBatch(name, description, now, spaceId = DEFAULT_LOCAL_SPACE_ID) {
+  return {
+    id: uid('batch'),
+    spaceId,
+    name,
+    description,
+    createdAt: now,
+    updatedAt: now,
   };
 }
 
@@ -56,15 +72,26 @@ class LibraryStore {
     }
 
     if (!fs.existsSync(this.indexFile)) {
+      const now = new Date().toISOString();
       const initial = {
         version: 1,
+        spaces: [
+          {
+            id: DEFAULT_LOCAL_SPACE_ID,
+            name: 'Personal',
+            description: 'Local batches on this device',
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
         batches: [
           {
             id: 'batch_default',
+            spaceId: DEFAULT_LOCAL_SPACE_ID,
             name: 'Default Batch',
             description: 'General custom card orders',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: now,
+            updatedAt: now,
           },
         ],
         cards: [],
@@ -109,27 +136,152 @@ class LibraryStore {
     return path.join(this.artDir, path.basename(filename));
   }
 
+  // ---- Spaces (Local) ----
+
+  resolveLocalSpaces(idx) {
+    if (Array.isArray(idx.spaces) && idx.spaces.length > 0) {
+      return idx.spaces;
+    }
+    const fallbackNow = idx.batches?.[0]?.createdAt || new Date().toISOString();
+    return [
+      {
+        id: DEFAULT_LOCAL_SPACE_ID,
+        name: 'Personal',
+        description: 'Local batches on this device',
+        createdAt: fallbackNow,
+        updatedAt: fallbackNow,
+      },
+    ];
+  }
+
+  ensureSpacesArray(idx) {
+    if (!Array.isArray(idx.spaces) || idx.spaces.length === 0) {
+      idx.spaces = this.resolveLocalSpaces(idx);
+    }
+    const defaultId = idx.spaces[0].id;
+    const validIds = new Set(idx.spaces.map((s) => s.id));
+    for (const b of idx.batches) {
+      if (!b.spaceId || !validIds.has(b.spaceId)) b.spaceId = defaultId;
+    }
+    return idx.spaces;
+  }
+
+  listSpaces() {
+    const idx = this.readIndex();
+    const spaces = this.resolveLocalSpaces(idx);
+    const defaultId = spaces[0].id;
+    const validIds = new Set(spaces.map((s) => s.id));
+    const batchCounts = {};
+    const cardCounts = {};
+    const batchSpace = {};
+    for (const b of idx.batches) {
+      const sid = b.spaceId && validIds.has(b.spaceId) ? b.spaceId : defaultId;
+      batchSpace[b.id] = sid;
+      batchCounts[sid] = (batchCounts[sid] || 0) + 1;
+    }
+    for (const c of idx.cards) {
+      const sid = batchSpace[c.batchId] || defaultId;
+      cardCounts[sid] = (cardCounts[sid] || 0) + 1;
+    }
+    return spaces.map((s) => ({
+      ...s,
+      kind: 'local',
+      role: 'owner',
+      batchCount: batchCounts[s.id] || 0,
+      cardCount: cardCounts[s.id] || 0,
+    }));
+  }
+
+  createSpace({ name, description = '' }) {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) throw new Error('Enter a name for the new space.');
+    const idx = this.readIndex();
+    this.ensureSpacesArray(idx);
+    const now = new Date().toISOString();
+    const space = makeSpace(cleanName, String(description || '').trim(), now);
+    idx.spaces.push(space);
+    this.writeIndex(idx);
+    return { ...space, kind: 'local', role: 'owner', batchCount: 0, cardCount: 0 };
+  }
+
+  updateSpace(id, patch) {
+    const idx = this.readIndex();
+    this.ensureSpacesArray(idx);
+    const space = idx.spaces.find((s) => s.id === id);
+    if (!space) throw new Error(`Space not found: ${id}`);
+    if (patch.name !== undefined) {
+      const cleanName = String(patch.name).trim();
+      if (cleanName) space.name = cleanName;
+    }
+    if (patch.description !== undefined) space.description = String(patch.description).trim();
+    space.updatedAt = new Date().toISOString();
+    this.writeIndex(idx);
+    return { ...space, kind: 'local', role: 'owner' };
+  }
+
+  deleteSpace(id) {
+    const idx = this.readIndex();
+    this.ensureSpacesArray(idx);
+    if (idx.spaces.length <= 1) {
+      throw new Error('Cannot delete the only remaining local space.');
+    }
+    const targetIdx = idx.spaces.findIndex((s) => s.id === id);
+    if (targetIdx === -1) throw new Error(`Space not found: ${id}`);
+    idx.spaces.splice(targetIdx, 1);
+    const fallbackId = idx.spaces[0].id;
+    for (const b of idx.batches) {
+      if (b.spaceId === id) b.spaceId = fallbackId;
+    }
+    this.writeIndex(idx);
+    return { deleted: id, reassignedTo: fallbackId };
+  }
+
+  moveBatchToSpace(batchId, targetSpaceId) {
+    const idx = this.readIndex();
+    this.ensureSpacesArray(idx);
+    const space = idx.spaces.find((s) => s.id === targetSpaceId);
+    if (!space) throw new Error('The destination space no longer exists.');
+    const batch = idx.batches.find((b) => b.id === batchId);
+    if (!batch) throw new Error(`Batch not found: ${batchId}`);
+    if (batch.spaceId === targetSpaceId) {
+      return { moved: false, batch, spaceName: space.name };
+    }
+    const now = new Date().toISOString();
+    batch.spaceId = targetSpaceId;
+    batch.updatedAt = now;
+    space.updatedAt = now;
+    this.writeIndex(idx);
+    return { moved: true, batch, spaceName: space.name };
+  }
+
   // ---- Batches ----
 
   listBatches() {
     const idx = this.readIndex();
+    const spaces = this.resolveLocalSpaces(idx);
+    const defaultSpaceId = spaces[0].id;
+    const validSpaces = new Set(spaces.map((s) => s.id));
     const counts = {};
     for (const c of idx.cards) {
       counts[c.batchId] = (counts[c.batchId] || 0) + 1;
     }
     return idx.batches.map((b) => ({
       ...b,
+      spaceId: b.spaceId && validSpaces.has(b.spaceId) ? b.spaceId : defaultSpaceId,
+      kind: 'local',
       cardCount: counts[b.id] || 0,
     }));
   }
 
-  createBatch({ name, description = '' }) {
+  createBatch({ name, description = '', spaceId = null }) {
     const idx = this.readIndex();
+    const spaces = this.resolveLocalSpaces(idx);
+    const targetSpaceId = spaces.some((s) => s.id === spaceId) ? spaceId : spaces[0].id;
     const now = new Date().toISOString();
-    const batch = makeBatch(String(name || '').trim() || 'New Batch', String(description || '').trim(), now);
+    const batch = makeBatch(String(name || '').trim() || 'New Batch', String(description || '').trim(), now, targetSpaceId);
     idx.batches.unshift(batch);
     this.writeIndex(idx);
-    return { ...batch, cardCount: 0 };
+    return { ...batch, kind: 'local', cardCount: 0 };
   }
 
   updateBatch(id, patch) {
@@ -143,20 +295,64 @@ class LibraryStore {
     return batch;
   }
 
-  deleteBatch(id) {
+  deleteBatch(id, { removeCards = false } = {}) {
     const idx = this.readIndex();
-    if (idx.batches.length <= 1) {
-      throw new Error('Cannot delete the only remaining batch.');
-    }
     const targetIdx = idx.batches.findIndex((b) => b.id === id);
     if (targetIdx === -1) throw new Error(`Batch not found: ${id}`);
+    if (!removeCards && idx.batches.length <= 1) {
+      throw new Error('Cannot delete the only remaining batch.');
+    }
     idx.batches.splice(targetIdx, 1);
+    if (removeCards) {
+      const removedIds = idx.cards.filter((c) => c.batchId === id).map((c) => c.id);
+      idx.cards = idx.cards.filter((c) => c.batchId !== id);
+      if (idx.batches.length === 0) {
+        const now = new Date().toISOString();
+        const spaces = this.resolveLocalSpaces(idx);
+        idx.batches.push(makeBatch('Default Batch', 'General custom card orders', now, spaces[0].id));
+      }
+      this.writeIndex(idx);
+      for (const cid of removedIds) {
+        for (const file of [this.cardFilePath(cid), this.thumbFilePath(cid)]) {
+          try { fs.rmSync(file, { force: true }); } catch {}
+        }
+      }
+      return { deleted: id, removedCards: removedIds.length };
+    }
     const fallbackId = idx.batches[0].id;
     for (const c of idx.cards) {
       if (c.batchId === id) c.batchId = fallbackId;
     }
     this.writeIndex(idx);
     return { deleted: id, reassignedTo: fallbackId };
+  }
+
+  importBatchCopy({ spaceId = null, name, description = '', cards = [] }) {
+    const createdBatch = this.createBatch({ name: name || 'Imported Batch', description, spaceId });
+    const createdCards = [];
+    for (const item of cards) {
+      const created = this.createCard({
+        batchId: createdBatch.id,
+        printType: item.printType || undefined,
+        title: item.title,
+        style: item.style,
+        type: item.type,
+        mana: item.mana,
+        pt: item.pt,
+        colors: item.colors,
+        status: item.status || 'draft',
+        customer: item.customer || '',
+        notes: item.notes || '',
+        artPath: item.artPath || null,
+        thumbDataUrl: item.thumbDataUrl || null,
+        cardData: item.cardData || null,
+      });
+      if (item.libraryTitle) {
+        this.updateCard(created.id, { libraryTitle: item.libraryTitle });
+      }
+      createdCards.push(created);
+    }
+    return { batch: createdBatch, count: createdCards.length };
   }
 
   // ---- Art & Thumbnails ----
@@ -201,9 +397,20 @@ class LibraryStore {
     this.writeIndex(index);
   }
 
-  listCards({ batchId = null, search = '', style = '', status = '', sort = 'updated-desc' } = {}) {
+  listCards({ spaceId = null, batchId = null, search = '', style = '', status = '', sort = 'updated-desc' } = {}) {
     const idx = this.readIndex();
     const q = String(search || '').trim().toLowerCase();
+    let allowedBatchIds = null;
+    if (spaceId) {
+      const spaces = this.resolveLocalSpaces(idx);
+      const defaultSpaceId = spaces[0].id;
+      const validSpaces = new Set(spaces.map((s) => s.id));
+      allowedBatchIds = new Set(
+        idx.batches
+          .filter((b) => (b.spaceId && validSpaces.has(b.spaceId) ? b.spaceId : defaultSpaceId) === spaceId)
+          .map((b) => b.id)
+      );
+    }
     let thumbFiles;
     try {
       thumbFiles = new Set(fs.readdirSync(this.thumbsDir));
@@ -213,6 +420,7 @@ class LibraryStore {
     const filtered = idx.cards
       .map((card) => ({ ...card, displayTitle: getDisplayTitle(card) }))
       .filter((c) => {
+        if (allowedBatchIds && !allowedBatchIds.has(c.batchId)) return false;
         if (batchId && batchId !== 'all' && c.batchId !== batchId) return false;
         if (style && style !== 'all' && c.style !== style) return false;
         if (status && status !== 'all' && c.status !== status) return false;
@@ -280,7 +488,9 @@ class LibraryStore {
     if (input.newBatchName !== undefined || !batch) {
       const name = input.newBatchName === undefined ? 'Default Batch' : String(input.newBatchName).trim();
       if (!name) throw new Error('Enter a name for the new batch.');
-      batch = makeBatch(name, '', now);
+      const spaces = this.resolveLocalSpaces(idx);
+      const targetSpaceId = spaces.some((s) => s.id === input.spaceId) ? input.spaceId : spaces[0].id;
+      batch = makeBatch(name, '', now, targetSpaceId);
       idx.batches.unshift(batch);
     }
 
@@ -613,4 +823,4 @@ class LibraryStore {
   }
 }
 
-module.exports = { LibraryStore, safeFileName, getDisplayTitle };
+module.exports = { LibraryStore, DEFAULT_LOCAL_SPACE_ID, safeFileName, getDisplayTitle };

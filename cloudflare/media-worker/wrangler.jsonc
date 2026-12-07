@@ -1,0 +1,22 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/configuration/schema.json",
+  "name": "cardforge-media",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-07",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "SUPABASE_URL": "https://soiijmornuwrmbhtugte.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_Ze1RfZkkkG4_cVdDUcMmxQ_agiruorM"
+  },
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      "bucket_name": "cardforge-media"
+    }
+  ]
+}
