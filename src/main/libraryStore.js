@@ -374,16 +374,51 @@ class LibraryStore {
     return { deleted: id, reassignedTo: fallbackId };
   }
 
+  orderCardsForImport(cards = []) {
+    const list = Array.isArray(cards) ? cards : [];
+    const baseMs = Date.now() - list.length;
+    const entries = list.map((item, idx) => {
+      const parsed = Date.parse(item?.createdAt || '');
+      return {
+        item,
+        idx,
+        hasCreatedAt: Number.isFinite(parsed),
+        createdMs: Number.isFinite(parsed) ? parsed : null,
+      };
+    });
+    const anyTimestamp = entries.some((e) => e.hasCreatedAt);
+    if (anyTimestamp) {
+      entries.sort((a, b) => {
+        const ta = a.hasCreatedAt ? a.createdMs : baseMs + (list.length - 1 - a.idx);
+        const tb = b.hasCreatedAt ? b.createdMs : baseMs + (list.length - 1 - b.idx);
+        if (ta !== tb) return ta - tb;
+        // Preserve display order (input[0] is newest -> inserted last so unshift puts it first)
+        return b.idx - a.idx;
+      });
+    } else {
+      entries.reverse();
+    }
+    return entries.map((e, i) => {
+      const fallbackIso = new Date(baseMs + i).toISOString();
+      const createdAt = e.hasCreatedAt ? e.item.createdAt : fallbackIso;
+      const parsedUpd = Date.parse(e.item?.updatedAt || '');
+      const updatedAt = Number.isFinite(parsedUpd) ? e.item.updatedAt : createdAt;
+      return { ...e.item, createdAt, updatedAt };
+    });
+  }
+
   importCardsToBatch(targetBatchId, cards = []) {
     const idx = this.readIndex();
     const target = idx.batches.find((b) => b.id === targetBatchId);
     if (!target) throw new Error('The destination batch no longer exists.');
+    const ordered = this.orderCardsForImport(cards);
     const createdCards = [];
-    for (const item of cards) {
+    for (const item of ordered) {
       const created = this.createCard({
         batchId: targetBatchId,
         printType: item.printType || undefined,
         title: item.title,
+        libraryTitle: item.libraryTitle,
         style: item.style,
         type: item.type,
         mana: item.mana,
@@ -392,13 +427,12 @@ class LibraryStore {
         status: item.status || 'draft',
         customer: item.customer || '',
         notes: item.notes || '',
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
         artPath: item.artPath || null,
         thumbDataUrl: item.thumbDataUrl || null,
         cardData: item.cardData || null,
       });
-      if (item.libraryTitle) {
-        this.updateCard(created.id, { libraryTitle: item.libraryTitle });
-      }
       createdCards.push(created);
     }
     return { count: createdCards.length, batchName: target.name, cardIds: createdCards.map((c) => c.id) };
@@ -406,12 +440,14 @@ class LibraryStore {
 
   importBatchCopy({ spaceId = null, name, description = '', cards = [] }) {
     const createdBatch = this.createBatch({ name: name || 'Imported Batch', description, spaceId });
+    const ordered = this.orderCardsForImport(cards);
     const createdCards = [];
-    for (const item of cards) {
+    for (const item of ordered) {
       const created = this.createCard({
         batchId: createdBatch.id,
         printType: item.printType || undefined,
         title: item.title,
+        libraryTitle: item.libraryTitle,
         style: item.style,
         type: item.type,
         mana: item.mana,
@@ -420,13 +456,12 @@ class LibraryStore {
         status: item.status || 'draft',
         customer: item.customer || '',
         notes: item.notes || '',
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
         artPath: item.artPath || null,
         thumbDataUrl: item.thumbDataUrl || null,
         cardData: item.cardData || null,
       });
-      if (item.libraryTitle) {
-        this.updateCard(created.id, { libraryTitle: item.libraryTitle });
-      }
       createdCards.push(created);
     }
     return { batch: createdBatch, count: createdCards.length };
@@ -616,11 +651,17 @@ class LibraryStore {
       thumbFile = this.saveThumbnailDataUrl(id, input.thumbDataUrl);
     }
 
+    const createdAt = input.createdAt && Number.isFinite(Date.parse(input.createdAt)) ? input.createdAt : now;
+    const updatedAt = input.updatedAt && Number.isFinite(Date.parse(input.updatedAt)) ? input.updatedAt : createdAt;
+    const baseTitle = getDisplayTitle({ title });
+    const libTitle = String(input.libraryTitle || '').trim();
+
     const meta = {
       id,
       batchId: batch.id,
       ...(input.printType ? { printType: input.printType } : {}),
       title,
+      ...(libTitle && libTitle !== baseTitle ? { libraryTitle: libTitle } : {}),
       type,
       mana: input.mana || cardData?.text?.mana?.text || '',
       pt: input.pt || cardData?.text?.pt?.text || '',
@@ -631,8 +672,8 @@ class LibraryStore {
       notes: input.notes || '',
       artFile,
       thumbFile,
-      createdAt: now,
-      updatedAt: now,
+      createdAt,
+      updatedAt,
     };
 
     fs.writeFileSync(this.cardFilePath(id), JSON.stringify(cardData, null, 2), 'utf8');

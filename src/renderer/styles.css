@@ -1756,6 +1756,16 @@ textarea:focus-visible {
   background: var(--bg-base);
 }
 
+.editor-freeze-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+  user-select: none;
+}
+
 /* ---- Edge-Style Persistent Multi-Tab Browser ---- */
 .browser-shell {
   display: flex;
@@ -1975,7 +1985,7 @@ textarea:focus-visible {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.76);
+  background: rgba(0, 0, 0, 0.38);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2001,7 +2011,7 @@ dialog.modal-dialog {
   box-shadow: 0 16px 60px rgba(0, 0, 0, .55);
 }
 dialog.modal-dialog:not([open]) { display: none; }
-dialog.modal-dialog::backdrop { background: rgba(0, 0, 0, .76); }
+dialog.modal-dialog::backdrop { background: rgba(0, 0, 0, 0.38); }
 
 /* ---- Antigravity Action & Confirm Dialog ---- */
 dialog.action-dialog {
@@ -2016,8 +2026,7 @@ dialog.action-dialog {
 }
 
 dialog.action-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.64);
-  backdrop-filter: blur(2px);
+  background: rgba(0, 0, 0, 0.30);
 }
 
 .action-dialog-header {

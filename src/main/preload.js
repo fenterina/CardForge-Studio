@@ -110,6 +110,7 @@ contextBridge.exposeInMainWorld('cardForge', {
 
   // Live CardConjurer Editor bridge
   setEditorVisible: (visible) => ipcRenderer.invoke('editor:setVisible', visible),
+  captureEditorPreview: () => ipcRenderer.invoke('editor:capturePreview'),
   openCardInEditor: (cardId) => ipcRenderer.invoke('editor:openCard', cardId),
   saveFromEditor: (opts) => ipcRenderer.invoke('editor:saveCurrent', opts),
   reloadEditor: () => ipcRenderer.invoke('editor:reload'),

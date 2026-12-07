@@ -1660,6 +1660,17 @@ function registerIpc(updates) {
     return true;
   });
 
+  ipcMain.handle('editor:capturePreview', async () => {
+    if (!editorView || !editorVisible || editorView.webContents.isDestroyed()) return null;
+    try {
+      const img = await editorView.webContents.capturePage();
+      if (!img || img.isEmpty()) return null;
+      return `data:image/jpeg;base64,${img.toJPEG(85).toString('base64')}`;
+    } catch {
+      return null;
+    }
+  });
+
   ipcMain.handle('editor:openCard', (_e, cardId) => openCardInEditor(cardId));
 
   let editorSavePending = false;

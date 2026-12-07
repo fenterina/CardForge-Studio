@@ -526,3 +526,86 @@ test('cloud storage art keys strip CardConjurer styling tags and invalid charact
   assert.equal(updated.displayTitle, 'T and A, Cat Lords');
   assert.equal(savedRow.card_data.artSource, `cloud-art://${uploadedKeys[0]}`);
 });
+
+test('transferring a shared batch to Personal space preserves newest-first creation order and timestamps', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-order-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new LibraryStore(dir);
+  const mgr = new CloudSyncService({ rootDir: dir, store, autoSyncIntervalMs: 0 });
+  t.after(() => mgr.dispose());
+
+  mgr.batches.set('cb_order', {
+    id: 'cb_order',
+    kind: 'cloud',
+    spaceId: 'sp_yvoc',
+    name: 'December 7',
+    description: 'Shared batch',
+  });
+  // Stored newest-first (as returned by Supabase)
+  mgr.cards.set('c_new', {
+    id: 'c_new',
+    batchId: 'cb_order',
+    spaceId: 'sp_yvoc',
+    title: '{outline20}Newest Card',
+    libraryTitle: 'Newest Card',
+    createdAt: '2026-12-03T10:00:00.000Z',
+    updatedAt: '2026-12-03T10:05:00.000Z',
+  });
+  mgr.cards.set('c_mid', {
+    id: 'c_mid',
+    batchId: 'cb_order',
+    spaceId: 'sp_yvoc',
+    title: 'Middle Card',
+    createdAt: '2026-12-02T10:00:00.000Z',
+    updatedAt: '2026-12-02T10:05:00.000Z',
+  });
+  mgr.cards.set('c_old', {
+    id: 'c_old',
+    batchId: 'cb_order',
+    spaceId: 'sp_yvoc',
+    title: 'Oldest Card',
+    createdAt: '2026-12-01T10:00:00.000Z',
+    updatedAt: '2026-12-01T10:05:00.000Z',
+  });
+
+  const payload = await mgr.downloadBatchForLocalCopy('cb_order');
+  const imported = store.importBatchCopy({
+    spaceId: DEFAULT_LOCAL_SPACE_ID,
+    name: payload.name,
+    description: payload.description,
+    cards: payload.cards,
+  });
+
+  const newestFirst = store.listCards({ batchId: imported.batch.id, sort: 'created-desc' });
+  assert.deepEqual(
+    newestFirst.map((c) => c.displayTitle),
+    ['Newest Card', 'Middle Card', 'Oldest Card']
+  );
+  assert.equal(newestFirst[0].createdAt, '2026-12-03T10:00:00.000Z');
+  assert.equal(newestFirst[0].updatedAt, '2026-12-03T10:05:00.000Z');
+  assert.equal(newestFirst[2].createdAt, '2026-12-01T10:00:00.000Z');
+
+  const oldestFirst = store.listCards({ batchId: imported.batch.id, sort: 'created-asc' });
+  assert.deepEqual(
+    oldestFirst.map((c) => c.displayTitle),
+    ['Oldest Card', 'Middle Card', 'Newest Card']
+  );
+
+  // Raw library.json index order also has newest card at index 0
+  const rawIndex = store.readIndex().cards.filter((c) => c.batchId === imported.batch.id);
+  assert.deepEqual(
+    rawIndex.map((c) => c.title),
+    ['{outline20}Newest Card', 'Middle Card', 'Oldest Card']
+  );
+
+  // Also verify timestamp-less imports keep input newest-first order instead of reversing
+  const noTs = store.importBatchCopy({
+    spaceId: DEFAULT_LOCAL_SPACE_ID,
+    name: 'No Timestamps',
+    cards: [{ title: 'Card 3' }, { title: 'Card 2' }, { title: 'Card 1' }],
+  });
+  assert.deepEqual(
+    store.listCards({ batchId: noTs.batch.id, sort: 'created-desc' }).map((c) => c.displayTitle),
+    ['Card 3', 'Card 2', 'Card 1']
+  );
+});

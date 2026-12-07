@@ -49,6 +49,8 @@ const els = {
 
   viewLibrary: document.getElementById('view-library'),
   viewEditorBackdrop: document.getElementById('view-editor-backdrop'),
+  editorFreezeFrame: document.getElementById('editor-freeze-frame'),
+  editorLoading: document.getElementById('editor-loading'),
   viewBrowser: document.getElementById('view-browser'),
 
   browserTabsStrip: document.getElementById('browser-tabs-strip'),
@@ -160,10 +162,42 @@ function formatCardDate(iso) {
 
 // ---- View Switching & Native WebContentsView Sync ----
 
+let nativeViewSyncSeq = 0;
+
+function hideEditorFreezeFrame() {
+  if (els.editorFreezeFrame) {
+    els.editorFreezeFrame.hidden = true;
+    els.editorFreezeFrame.removeAttribute('src');
+  }
+  if (els.editorLoading) els.editorLoading.hidden = false;
+}
+
 async function syncNativeViews() {
+  const seq = ++nativeViewSyncSeq;
   const noModal = state.modalOpenCount === 0;
-  await api.setEditorVisible(state.view === 'editor' && noModal);
-  await api.setBrowserVisible(state.view === 'browser' && noModal);
+  const wantEditor = state.view === 'editor' && noModal;
+  const wantBrowser = state.view === 'browser' && noModal;
+
+  if (state.view === 'editor' && !noModal && els.editorFreezeFrame && els.editorFreezeFrame.hidden) {
+    try {
+      const previewUrl = await api.captureEditorPreview();
+      if (seq !== nativeViewSyncSeq) return;
+      if (previewUrl) {
+        els.editorFreezeFrame.src = previewUrl;
+        els.editorFreezeFrame.hidden = false;
+        if (els.editorLoading) els.editorLoading.hidden = true;
+        await els.editorFreezeFrame.decode().catch(() => {});
+        if (seq !== nativeViewSyncSeq) return;
+      }
+    } catch {}
+  }
+
+  await api.setEditorVisible(wantEditor);
+  if (seq !== nativeViewSyncSeq) return;
+  if (wantEditor || state.view !== 'editor') {
+    hideEditorFreezeFrame();
+  }
+  await api.setBrowserVisible(wantBrowser);
 }
 
 async function switchView(view) {

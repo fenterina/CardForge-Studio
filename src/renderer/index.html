@@ -312,7 +312,8 @@
 
     <!-- Placeholder behind native WebContentsView while CardConjurer loads -->
     <section id="view-editor-backdrop" class="editor-backdrop" hidden>
-      <div class="editor-loading">
+      <img id="editor-freeze-frame" class="editor-freeze-frame" alt="" hidden />
+      <div id="editor-loading" class="editor-loading">
         <div class="spinner" aria-hidden="true"></div>
         <p id="editor-backdrop-msg">Loading CardConjurer Studio engine...</p>
       </div>

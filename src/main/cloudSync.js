@@ -1704,6 +1704,8 @@ class CloudSyncService {
         status: card.status,
         customer: card.customer,
         notes: card.notes,
+        createdAt: card.createdAt,
+        updatedAt: card.updatedAt,
         artPath,
         thumbDataUrl,
         cardData: card.cardData ? JSON.parse(JSON.stringify(card.cardData)) : null,
@@ -1717,7 +1719,13 @@ class CloudSyncService {
   async downloadBatchForLocalCopy(batchId) {
     const batch = this.batches.get(batchId);
     if (!batch) throw new Error('Shared batch not found.');
-    const batchCards = [...this.cards.values()].filter((c) => c.batchId === batchId);
+    const timeOf = (val) => {
+      const t = Date.parse(val || '');
+      return Number.isFinite(t) ? t : 0;
+    };
+    const batchCards = [...this.cards.values()]
+      .filter((c) => c.batchId === batchId)
+      .sort((a, b) => timeOf(b.createdAt || b.updatedAt) - timeOf(a.createdAt || a.updatedAt));
     const items = [];
     for (const card of batchCards) {
       let artPath = null;
@@ -1749,6 +1757,8 @@ class CloudSyncService {
         status: card.status,
         customer: card.customer,
         notes: card.notes,
+        createdAt: card.createdAt,
+        updatedAt: card.updatedAt,
         artPath,
         thumbDataUrl,
         cardData: card.cardData,
@@ -2092,7 +2102,7 @@ class CloudSyncService {
           revision: 1,
           updated_by: this.user.id,
           created_at: src.createdAt || now,
-          updated_at: now,
+          updated_at: src.updatedAt || src.createdAt || now,
         });
         if (this.canEditSpace(src.spaceId)) removableSourceIds.push(src.id);
       }
