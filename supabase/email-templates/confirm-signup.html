@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Welcome to CardForge Studio</title>
+</head>
+<body style="margin:0;padding:0;background-color:#0a0a0b;color:#ececef;font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#0a0a0b;padding:36px 16px;">
+    <tr>
+      <td align="center">
+        <!-- Main Container -->
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background-color:#141416;border:1px solid #2b2b32;border-radius:16px;overflow:hidden;">
+          <!-- Hero Section (mirrors centered logo + bold headline + subcopy + pill CTA) -->
+          <tr>
+            <td align="center" style="padding:44px 36px 32px 36px;">
+              <!-- Monochrome CardForge Studio Icon -->
+              <img
+                src="https://raw.githubusercontent.com/fenterina/CardForge-Studio/main/assets/icon.png"
+                alt="CardForge Studio"
+                width="48"
+                height="48"
+                style="display:block;width:48px;height:48px;border-radius:11px;margin:0 auto 22px auto;border:1px solid #32323a;"
+              />
+
+              <!-- Headline -->
+              <h1 style="margin:0 0 14px 0;font-size:30px;line-height:1.2;font-weight:700;letter-spacing:-0.03em;color:#ffffff;">
+                Welcome to <span style="color:#a1a1aa;">CardForge Studio</span>
+              </h1>
+
+              <!-- Intro Copy -->
+              <p style="margin:0 auto 28px auto;max-width:440px;font-size:15px;line-height:1.6;color:#a1a1aa;">
+                Confirm your email address to activate Shared Spaces, drag-and-drop batch sharing, and instant live sync across your team’s devices.
+              </p>
+
+              <!-- Monochrome White Pill CTA Button -->
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 auto;">
+                <tr>
+                  <td align="center" bgcolor="#f4f4f5" style="border-radius:999px;">
+                    <a
+                      href="{{ .ConfirmationURL }}"
+                      target="_blank"
+                      style="display:inline-block;padding:13px 32px;font-size:15px;font-weight:600;color:#0a0a0b;text-decoration:none;border-radius:999px;letter-spacing:-0.01em;"
+                    >
+                      Confirm email
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- 3-Column Monochrome Feature Cards -->
+          <tr>
+            <td style="padding:8px 28px 36px 28px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <!-- Feature 1 -->
+                  <td width="33.33%" valign="top" style="padding:0 7px;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                      <tr>
+                        <td align="center" valign="middle" height="108" style="background-color:#0c0c0e;border:1px solid #2a2a31;border-radius:12px;padding:14px;">
+                          <div style="display:inline-block;padding:6px 11px;border-radius:8px;background-color:#1b1b20;border:1px solid #35353e;font-size:11px;font-weight:600;color:#f4f4f5;margin-bottom:8px;">
+                            Personal &rarr; Team
+                          </div>
+                          <div style="font-size:11px;color:#8e8e98;line-height:1.4;">
+                            Drag any batch to share
+                          </div>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td align="center" style="padding:14px 4px 0 4px;">
+                          <div style="font-size:14px;font-weight:600;line-height:1.35;color:#f4f4f5;margin-bottom:6px;">
+                            Shared Spaces
+                          </div>
+                          <div style="font-size:12.5px;line-height:1.5;color:#8e8e98;">
+                            Keep personal work local and drag ready batches onto Shared Spaces for workmates.
+                          </div>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+
+                  <!-- Feature 2 -->
+                  <td width="33.33%" valign="top" style="padding:0 7px;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                      <tr>
+                        <td align="center" valign="middle" height="108" style="background-color:#0c0c0e;border:1px solid #2a2a31;border-radius:12px;padding:14px;">
+                          <div style="display:inline-block;padding:5px 11px;border-radius:999px;background-color:#1b1b20;border:1px solid #3a3a44;font-size:11px;font-weight:600;color:#f4f4f5;margin-bottom:8px;">
+                            &#9679;&nbsp;Live Sync
+                          </div>
+                          <div style="font-size:11px;color:#8e8e98;line-height:1.4;">
+                            Instant across devices
+                          </div>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td align="center" style="padding:14px 4px 0 4px;">
+                          <div style="font-size:14px;font-weight:600;line-height:1.35;color:#f4f4f5;margin-bottom:6px;">
+                            Realtime editing
+                          </div>
+                          <div style="font-size:12.5px;line-height:1.5;color:#8e8e98;">
+                            See new batches, card edits, and live teammate presence update in seconds.
+                          </div>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+
+                  <!-- Feature 3 -->
+                  <td width="33.33%" valign="top" style="padding:0 7px;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                      <tr>
+                        <td align="center" valign="middle" height="108" style="background-color:#0c0c0e;border:1px solid #2a2a31;border-radius:12px;padding:14px;">
+                          <div style="display:inline-block;padding:6px 10px;border-radius:7px;background-color:#f4f4f5;font-size:11px;font-weight:700;color:#0a0a0b;margin-bottom:8px;">
+                            H &middot; F/B &middot; F
+                          </div>
+                          <div style="font-size:11px;color:#8e8e98;line-height:1.4;">
+                            Print-sorted exports
+                          </div>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td align="center" style="padding:14px 4px 0 4px;">
+                          <div style="font-size:14px;font-weight:600;line-height:1.35;color:#f4f4f5;margin-bottom:6px;">
+                            Ready-to-print cards
+                          </div>
+                          <div style="font-size:12.5px;line-height:1.5;color:#8e8e98;">
+                            Download full-res PNG, JPEG, or WebP cards ordered exactly by your filter.
+                          </div>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td align="center" style="padding:20px 32px 28px 32px;border-top:1px solid #24242a;background-color:#111113;">
+              <p style="margin:0 0 8px 0;font-size:12px;line-height:1.5;color:#71717a;">
+                If the button doesn’t work, copy and paste this link into your browser:
+              </p>
+              <p style="margin:0 0 14px 0;font-size:11.5px;line-height:1.5;word-break:break-all;">
+                <a href="{{ .ConfirmationURL }}" style="color:#d4d4d8;text-decoration:underline;">{{ .ConfirmationURL }}</a>
+              </p>
+              <p style="margin:0;font-size:11.5px;color:#52525b;">
+                CardForge Studio &middot; If you didn’t create this account, you can safely ignore this email.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

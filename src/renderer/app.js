@@ -274,15 +274,6 @@ function renderBatches() {
   els.batchAllBtn.classList.toggle('is-active', state.selectedBatchId === 'all' && !state.selectedSpaceId);
   els.moveToBatch.replaceChildren(new Option('Move to…', ''), ...batchOptions());
 
-  const spaceIconSvg = (isCloud) => isCloud
-    ? `<svg class="space-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-         <circle cx="7.5" cy="7.5" r="2.6"/><path d="M2.8 16a4.7 4.7 0 0 1 9.4 0"/>
-         <circle cx="13.8" cy="8" r="2.1"/><path d="M13 15.8h4.2a3.4 3.4 0 0 0-3.4-3.4c-.6 0-1.2.15-1.7.4"/>
-       </svg>`
-    : `<svg class="space-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-         <path d="M3 5.5A1.5 1.5 0 0 1 4.5 4h3.4l1.5 1.7h6.1A1.5 1.5 0 0 1 17 7.2v7.3a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9z"/>
-       </svg>`;
-
   els.batchList.innerHTML = state.spaces
     .map((space) => {
       const isCloud = space.kind === 'cloud';
@@ -323,7 +314,6 @@ function renderBatches() {
               <svg class="space-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M3 4.5 6 7.5 9 4.5" />
               </svg>
-              ${spaceIconSvg(isCloud)}
               <span class="space-name">${escapeHtml(space.name)}</span>
               ${isCloud ? `<span class="space-badge">${space.role === 'viewer' ? 'View' : 'Shared'}</span>` : ''}
             </button>
