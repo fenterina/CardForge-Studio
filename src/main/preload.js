@@ -21,6 +21,11 @@ contextBridge.exposeInMainWorld('cardForge', {
     ipcRenderer.on('window:maximizedChanged', listener);
     return () => ipcRenderer.removeListener('window:maximizedChanged', listener);
   },
+  onWindowFocusChanged: (cb) => {
+    const listener = (_evt, focused) => cb(Boolean(focused));
+    ipcRenderer.on('window:focusChanged', listener);
+    return () => ipcRenderer.removeListener('window:focusChanged', listener);
+  },
 
   // Spaces & Cloud Sync
   listSpaces: () => ipcRenderer.invoke('spaces:list'),

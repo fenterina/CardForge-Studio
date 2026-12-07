@@ -184,20 +184,21 @@ function broadcastBrowserState() {
 function layoutViews() {
   if (!mainWindow) return;
   const [width, height] = mainWindow.getContentSize();
+  const inset = mainWindow.isMaximized() ? 0 : 1;
   if (editorView) {
     editorView.setBounds({
-      x: 0,
+      x: inset,
       y: TOPBAR_HEIGHT,
-      width: Math.max(0, width),
-      height: Math.max(0, height - TOPBAR_HEIGHT),
+      width: Math.max(0, width - inset * 2),
+      height: Math.max(0, height - TOPBAR_HEIGHT - inset),
     });
   }
   const browserTopOffset = TOPBAR_HEIGHT + BROWSER_TABS_HEIGHT + BROWSER_BAR_HEIGHT;
   const browserBounds = {
-    x: 0,
+    x: inset,
     y: browserTopOffset,
-    width: Math.max(0, width),
-    height: Math.max(0, height - browserTopOffset),
+    width: Math.max(0, width - inset * 2),
+    height: Math.max(0, height - browserTopOffset - inset),
   };
   for (const view of browserTabViews.values()) {
     try {
@@ -1099,12 +1100,16 @@ function createWindow() {
   });
 
   mainWindow.on('resize', layoutViews);
+  mainWindow.on('focus', () => mainWindow?.webContents.send('window:focusChanged', true));
+  mainWindow.on('blur', () => mainWindow?.webContents.send('window:focusChanged', false));
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('window:maximizedChanged', true);
+    layoutViews();
     setTimeout(layoutViews, 60);
   });
   mainWindow.on('unmaximize', () => {
     mainWindow?.webContents.send('window:maximizedChanged', false);
+    layoutViews();
     setTimeout(layoutViews, 60);
   });
 

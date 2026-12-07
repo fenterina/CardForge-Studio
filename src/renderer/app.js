@@ -2166,13 +2166,19 @@ for (const button of [updateButton, settingsUpdateButton]) {
 }
 
 function syncWindowMaxIcon(isMax) {
-  if (els.iconWinMax) els.iconWinMax.hidden = Boolean(isMax);
-  if (els.iconWinRestore) els.iconWinRestore.hidden = !isMax;
+  const maximized = Boolean(isMax);
+  document.body.classList.toggle('is-maximized', maximized);
+  if (els.iconWinMax) els.iconWinMax.hidden = maximized;
+  if (els.iconWinRestore) els.iconWinRestore.hidden = !maximized;
   if (els.btnWinMax) {
-    els.btnWinMax.title = isMax ? 'Restore' : 'Maximize';
-    els.btnWinMax.setAttribute('aria-label', isMax ? 'Restore' : 'Maximize');
+    els.btnWinMax.title = maximized ? 'Restore' : 'Maximize';
+    els.btnWinMax.setAttribute('aria-label', maximized ? 'Restore' : 'Maximize');
   }
 }
+
+api.onWindowFocusChanged((focused) => {
+  document.body.classList.toggle('is-window-blurred', !focused);
+});
 
 els.btnWinMin?.addEventListener('click', () => api.minimizeWindow());
 els.btnWinMax?.addEventListener('click', async () => {

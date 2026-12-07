@@ -54,13 +54,34 @@ body {
   padding: 0;
   height: 100%;
   overflow-x: clip;
-  background: var(--bg-base);
+  background: var(--bg-chrome);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
   letter-spacing: -0.006em;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Antigravity-style crisp 1px rounded window outline */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  pointer-events: none;
+  z-index: 9999;
+  transition: border-color 140ms var(--ease-smooth);
+}
+
+body.is-window-blurred::after {
+  border-color: rgba(255, 255, 255, 0.07);
+}
+
+body.is-maximized::after {
+  border-radius: 0;
+  border-color: transparent;
 }
 
 /* Sleek thin scrollbars */
