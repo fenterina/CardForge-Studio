@@ -139,6 +139,8 @@
   function resetBaseline() {
     clearTimeout(captureTimer);
     captureTimer = null;
+    blobToToken.clear();
+    tokenToBlob.clear();
     const snap = captureSnapshot();
     if (snap) {
       stack = [snap];
@@ -213,7 +215,7 @@
     hydrated.setSymbolSource = await sanitizeBlobSource(hydrated.setSymbolSource);
     hydrated.watermarkSource = await sanitizeBlobSource(hydrated.watermarkSource);
 
-    let payloadStr = JSON.stringify(hydrated);
+    const payloadStr = JSON.stringify(hydrated);
     let deferredArtSource = null;
 
     const scrollX = window.scrollX;
@@ -593,7 +595,7 @@
 
   // Safety-net observer for async CardConjurer operations (Scryfall fetch, file uploads, frame pack loads)
   setInterval(() => {
-    if (paused || isRestoring || isPointerDown || Date.now() < restoreCooldownUntil) return;
+    if (document.hidden || paused || isRestoring || isPointerDown || Date.now() < restoreCooldownUntil) return;
     if (Date.now() - lastWheelTs < 450) return;
     if (captureTimer) return;
     if (isTextEditableElement(document.activeElement)) return;

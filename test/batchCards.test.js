@@ -80,3 +80,22 @@ test('batch listing preserves sort order for ordered selection downloads', (t) =
     [middle.id, newest.id, oldest.id],
   );
 });
+
+test('duplicating a card preserves its thumbnail without altering the original', (t) => {
+  const store = library(t);
+  const original = store.createCard({
+    title: 'Original',
+    printType: 'holo',
+    thumbDataUrl: 'data:image/png;base64,AA==',
+  });
+  const copy = store.duplicateCard(original.id);
+  assert.equal(copy.hasThumb, true);
+  assert.equal(copy.thumbFile, `${copy.id}.png`);
+  assert.equal(fs.existsSync(store.thumbFilePath(copy.id)), true);
+  assert.deepEqual(
+    fs.readFileSync(store.thumbFilePath(copy.id)),
+    fs.readFileSync(store.thumbFilePath(original.id)),
+  );
+  const listed = store.listCards({});
+  assert.equal(listed.find((c) => c.id === copy.id).hasThumb, true);
+});

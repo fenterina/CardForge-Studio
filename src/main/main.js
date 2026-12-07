@@ -79,7 +79,6 @@ function applyEditorZoom(nextFactor, persist = true) {
       store.saveSettings({ editorZoom: editorZoomFactor });
     } catch {}
   }
-  mainWindow?.webContents.send('editor:zoomChanged', payload);
   return payload;
 }
 
@@ -125,7 +124,11 @@ function getActiveBrowserView() {
   return tab ? browserTabViews.get(tab.id) || null : null;
 }
 
-function persistBrowserTabs() {
+let persistTabsTimer = null;
+
+function flushPersistBrowserTabs() {
+  clearTimeout(persistTabsTimer);
+  persistTabsTimer = null;
   if (!store) return;
   try {
     const cleanTabs = browserTabs.map((t) => ({
@@ -141,6 +144,12 @@ function persistBrowserTabs() {
       lastBrowserUrl: activeTab ? activeTab.url : DEFAULT_NEW_TAB_URL,
     });
   } catch {}
+}
+
+function persistBrowserTabs() {
+  if (!store) return;
+  clearTimeout(persistTabsTimer);
+  persistTabsTimer = setTimeout(flushPersistBrowserTabs, 250);
 }
 
 function buildBrowserStatePayload() {
@@ -710,7 +719,7 @@ function createWindow() {
     editorReady = true;
     applyEditorZoom(editorZoomFactor, false);
     editorView.webContents.insertCSS(`
-      html, body { scrollbar-color: #3a3f4b #161920; }
+      html, body { scrollbar-color: #38383f #141416; }
       #previewCanvas { cursor: default; touch-action: none; }
       #previewCanvas.cf-over-art { cursor: grab; }
       #previewCanvas.cf-dragging { cursor: grabbing; }
@@ -1030,21 +1039,31 @@ function createWindow() {
           window.drawText.__cfNicknameLayout = true;
         }
 
-        attachCanvasGestures();
-        patchCollectorDefaults();
-        patchFileInputs();
-        patchCanvasSafety();
-        patchNicknameLayout();
-        setTimeout(() => { clearLegacy(); patchCollectorDefaults(); patchCanvasSafety(); }, 600);
-        setTimeout(() => { clearLegacy(); patchCollectorDefaults(); patchCanvasSafety(); }, 1800);
-        const obs = new MutationObserver(() => {
+        const applyAllPatches = () => {
           attachCanvasGestures();
           clearLegacy();
           patchCollectorDefaults();
           patchCanvasSafety();
           patchNicknameLayout();
-        });
-        obs.observe(document.documentElement, { childList: true, subtree: true });
+          const canvas = document.querySelector('#previewCanvas');
+          return Boolean(
+            canvas?.__cfBound &&
+            window.__cfCollectorPatched &&
+            window.drawCard?.__cfSafeWrapped &&
+            window.drawText?.__cfNicknameLayout
+          );
+        };
+
+        patchFileInputs();
+        const done = applyAllPatches();
+        setTimeout(() => { clearLegacy(); patchCollectorDefaults(); patchCanvasSafety(); }, 600);
+        setTimeout(() => { clearLegacy(); patchCollectorDefaults(); patchCanvasSafety(); }, 1800);
+        if (!done) {
+          const obs = new MutationObserver(() => {
+            if (applyAllPatches()) obs.disconnect();
+          });
+          obs.observe(document.documentElement, { childList: true, subtree: true });
+        }
       })();
     `).catch(() => {});
 
@@ -1074,7 +1093,7 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 
   mainWindow.on('closed', () => {
-    persistBrowserTabs();
+    flushPersistBrowserTabs();
     browserTabViews.clear();
     mainWindow = null;
     editorView = null;
@@ -1152,7 +1171,6 @@ function registerIpc(updates) {
 
   // Cards
   ipcMain.handle('cards:list', (_e, filters) => store.listCards(filters));
-  ipcMain.handle('cards:get', (_e, id) => store.getCard(id));
   ipcMain.handle('cards:create', (_e, spec) => store.createCard(spec));
   ipcMain.handle('cards:move', (_e, ids, targetBatchId, sourceBatchId) => store.moveCards(ids, targetBatchId, sourceBatchId));
   ipcMain.handle('cards:update', (_e, id, patch) => store.updateCard(id, patch));
@@ -1279,18 +1297,6 @@ function registerIpc(updates) {
     return store.exportCardConjurerBundle(cards.map((c) => c.id), res.filePath, true);
   });
 
-  ipcMain.handle('dialog:exportCardBundle', async (_e, cardId) => {
-    const card = store.getCard(cardId);
-    if (!card) return { canceled: true };
-    const res = await dialog.showSaveDialog(mainWindow, {
-      title: 'Export Card (.cardconjurer)',
-      defaultPath: path.join(store.exportsDir, `${safeFileName(card.displayTitle)}.cardconjurer`),
-      filters: [{ name: 'CardConjurer File', extensions: ['cardconjurer'] }],
-    });
-    if (res.canceled || !res.filePath) return { canceled: true };
-    return store.exportCardConjurerBundle([cardId], res.filePath, true);
-  });
-
   // Live Editor Bridge
   ipcMain.handle('editor:setVisible', (_e, visible) => {
     setEditorVisible(visible);
@@ -1380,7 +1386,6 @@ function registerIpc(updates) {
     return { exported: true, filePath };
   }
 
-  ipcMain.handle('editor:exportPng', () => exportEditorImage('png'));
   ipcMain.on('editor:download', async (event, format) => {
     if (event.sender !== editorView?.webContents) return;
     if (format === 'selection') {
@@ -1416,23 +1421,6 @@ function registerIpc(updates) {
     return true;
   });
 
-  ipcMain.handle('editor:fitArt', async () => {
-    await waitForEditorReady();
-    await editorView.webContents.executeJavaScript(`
-      (() => {
-        if (typeof window.autoFitArt === 'function') {
-          const preserve = document.querySelector('#art-preserve-position');
-          const wasChecked = preserve ? preserve.checked : false;
-          if (preserve) preserve.checked = false;
-          window.autoFitArt();
-          if (preserve) preserve.checked = wasChecked;
-          if (window.__cfHistory) window.__cfHistory.captureNow();
-        }
-      })()
-    `);
-    return true;
-  });
-
   // Card Editor Undo / Redo History
   ipcMain.on('editor:historyState', (_e, payload) => {
     if (!payload || typeof payload !== 'object') return;
@@ -1463,11 +1451,7 @@ function registerIpc(updates) {
     return res;
   });
 
-  // Card Editor Page Zoom (Ctrl + Scroll Wheel, +/- buttons, Reset)
-  ipcMain.handle('editor:getZoom', () => ({
-    zoomFactor: editorZoomFactor,
-    percent: Math.round(editorZoomFactor * 100),
-  }));
+  // Card Editor Page Zoom (Ctrl + Scroll Wheel, +/- shortcuts, Reset)
   ipcMain.handle('editor:setZoom', (_e, factor) => applyEditorZoom(factor, true));
   ipcMain.handle('editor:zoomStep', (_e, direction) => {
     const dir = Number(direction) >= 0 ? 1 : -1;

@@ -13,13 +13,10 @@ const state = {
   browserTabs: [],
   activeBrowserTabId: null,
   currentBrowserUrl: 'https://www.google.com/',
-  currentBrowserTitle: 'Google',
   activeCardId: null,
-  activeCardTitle: '',
   appInfo: null,
   modalOpenCount: 0,
   openBatchMenuId: null,
-  editorZoomPercent: 100,
 };
 
 // Elements
@@ -199,9 +196,8 @@ async function refreshData() {
   refreshing = true;
   renderSelection();
   try {
-    const [batches, allCards, filteredCards] = await Promise.all([
+    const [batches, filteredCards] = await Promise.all([
       api.listBatches(),
-      api.listCards({}),
       api.listCards({
         batchId: state.selectedBatchId,
         search: state.search,
@@ -212,7 +208,7 @@ async function refreshData() {
     state.selectedCards = new Set(filteredCards.filter((card) => state.selectedCards.has(card.id)).map((card) => card.id));
     state.batches = batches;
     state.cards = filteredCards;
-    els.countAll.textContent = String(allCards.length);
+    els.countAll.textContent = String(batches.reduce((sum, batch) => sum + (batch.cardCount || 0), 0));
     renderBatches();
     renderCards();
   } catch (err) {
@@ -314,10 +310,6 @@ function openBatchMenu(batchId, anchorRect) {
 
   els.batchMenu.style.left = `${Math.round(left)}px`;
   els.batchMenu.style.top = `${Math.round(top)}px`;
-}
-
-function renderEditorZoom(percent) {
-  state.editorZoomPercent = Math.round(Number(percent) || 100);
 }
 
 function renderEditorHistory(history) {
@@ -516,7 +508,6 @@ function applyBrowserState(bs) {
       showToast('Google blocks sign-in inside embedded apps — use the external browser button (top right) or a shareable link.', 5500);
     }
   }
-  if (bs.title) state.currentBrowserTitle = bs.title;
   els.btnBrowserBack.disabled = !bs.canGoBack;
   els.btnBrowserForward.disabled = !bs.canGoForward;
   renderBrowserTabs();
@@ -710,9 +701,11 @@ els.batchMenu.addEventListener('click', async (e) => {
 document.querySelector('.sidebar')?.addEventListener('scroll', closeBatchMenu);
 window.addEventListener('resize', closeBatchMenu);
 
+let searchTimer = null;
 els.searchInput.addEventListener('input', () => {
   state.search = els.searchInput.value;
-  refreshData();
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(refreshData, 120);
 });
 
 function currentLibraryFilters() {
@@ -1060,7 +1053,6 @@ els.detailsForm.addEventListener('submit', async (e) => {
   try {
     const saved = await api.updateCard(id, patch);
     if (state.activeCardId === id) {
-      state.activeCardTitle = saved.displayTitle;
       els.activeCardPill.textContent = saved.displayTitle;
     }
     els.detailsDialog.close();
@@ -1335,7 +1327,6 @@ api.onLibraryChanged(() => {
 
 api.onEditorCardChanged(({ cardId, title }) => {
   state.activeCardId = cardId;
-  state.activeCardTitle = title || '';
   if (cardId && title) {
     els.activeCardPill.textContent = title;
     els.activeCardPill.hidden = false;
@@ -1351,10 +1342,6 @@ api.onEditorStatus(({ state: statusState, message }) => {
   if (statusState === 'error' && message) {
     showToast(message, 4000);
   }
-});
-
-api.onEditorZoomChanged(({ percent }) => {
-  renderEditorZoom(percent);
 });
 
 api.onEditorSaveShortcut(() => {
@@ -1438,14 +1425,12 @@ api.onWindowMaximizedChanged(syncWindowMaxIcon);
   document.getElementById('btn-filter').disabled = false;
   document.getElementById('update-version').textContent = `CardForge Studio ${state.appInfo.version}`;
   renderUpdateState(await api.updateAction('state'));
-  const [zoom, isMax, history] = await Promise.all([
-    api.getEditorZoom(),
+  const [isMax, history] = await Promise.all([
     api.isWindowMaximized(),
     api.getEditorHistoryState(),
     refreshData(),
     refreshBrowserState(),
   ]);
-  if (zoom) renderEditorZoom(zoom.percent);
   if (history) renderEditorHistory(history);
   syncWindowMaxIcon(isMax);
 })();

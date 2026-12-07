@@ -326,16 +326,6 @@ textarea:focus-visible {
   font-weight: 500;
 }
 
-.status-text {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  max-width: 190px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-right: 2px;
-}
-
 /* ---- Buttons ---- */
 .btn {
   display: inline-flex;
@@ -663,60 +653,6 @@ textarea:focus-visible {
   height: 1px;
   background: var(--border-subtle);
   margin: 3px 6px;
-}
-
-/* ---- Editor Page Zoom Pill ---- */
-.zoom-control {
-  display: inline-flex;
-  align-items: center;
-  height: 26px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  -webkit-app-region: no-drag;
-}
-
-.zoom-btn,
-.zoom-pct {
-  height: 100%;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background-color 120ms var(--ease-smooth), color 120ms var(--ease-smooth);
-}
-
-.zoom-btn {
-  width: 24px;
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1;
-}
-
-.zoom-pct {
-  min-width: 44px;
-  padding: 0 6px;
-  font-size: 11.5px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  border-left: 1px solid var(--border-subtle);
-  border-right: 1px solid var(--border-subtle);
-  color: var(--text-primary);
-}
-
-.zoom-pct.is-zoomed {
-  color: var(--accent-text);
-  background: var(--accent-soft);
-}
-
-.zoom-btn:hover,
-.zoom-pct:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
 }
 
 .sidebar-footer {
@@ -1222,6 +1158,7 @@ textarea:focus-visible {
 }
 
 .status-select {
+  min-width: 0;
   height: 26px;
   padding: 0 7px;
   font-size: 12px;
@@ -1243,7 +1180,6 @@ textarea:focus-visible {
   flex-shrink: 0;
 }
 
-.status-select { min-width: 0; }
 .icon-definitions { position: absolute; width: 0; height: 0; overflow: hidden; }
 .card-action-icon {
   fill: none;

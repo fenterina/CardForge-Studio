@@ -204,6 +204,12 @@ class LibraryStore {
   listCards({ batchId = null, search = '', style = '', status = '', sort = 'updated-desc' } = {}) {
     const idx = this.readIndex();
     const q = String(search || '').trim().toLowerCase();
+    let thumbFiles;
+    try {
+      thumbFiles = new Set(fs.readdirSync(this.thumbsDir));
+    } catch {
+      thumbFiles = new Set();
+    }
     const filtered = idx.cards
       .map((card) => ({ ...card, displayTitle: getDisplayTitle(card) }))
       .filter((c) => {
@@ -218,7 +224,7 @@ class LibraryStore {
       })
       .map((c) => ({
         ...c,
-        hasThumb: Boolean(c.thumbFile && fs.existsSync(path.join(this.thumbsDir, c.thumbFile))),
+        hasThumb: Boolean(c.thumbFile && thumbFiles.has(c.thumbFile)),
       }));
 
     const timeOf = (val) => {
@@ -400,7 +406,7 @@ class LibraryStore {
       meta.thumbFile = this.saveThumbnailDataUrl(id, patch.thumbDataUrl);
     }
 
-    for (const field of ['title', 'batchId', 'status', 'customer', 'notes', 'style']) {
+    for (const field of ['title', 'batchId', 'status', 'customer', 'notes', 'style', 'thumbFile']) {
       if (patch[field] !== undefined) meta[field] = patch[field];
     }
     if (patch.libraryTitle !== undefined) {
@@ -513,11 +519,16 @@ class LibraryStore {
   }
 
   exportCardConjurerBundle(cardIds, outPath, embedArt = true) {
+    const metaById = new Map(this.readIndex().cards.map((c) => [c.id, c]));
     const bundle = [];
     for (const id of cardIds) {
-      const card = this.getCard(id);
-      if (!card || !card.cardData) continue;
-      const data = JSON.parse(JSON.stringify(card.cardData));
+      const meta = metaById.get(id);
+      if (!meta) continue;
+      const file = this.cardFilePath(id);
+      if (!fs.existsSync(file)) continue;
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      syncNicknameLayout(data?.text);
+      alignFrameLayout(data);
       if (embedArt && typeof data.artSource === 'string' && data.artSource.startsWith('local-art://')) {
         const fname = data.artSource.replace('local-art://', '');
         const abs = this.artFilePath(fname);
@@ -529,7 +540,7 @@ class LibraryStore {
           data.artSource = '/img/blank.png';
         }
       }
-      bundle.push({ key: card.displayTitle, data });
+      bundle.push({ key: getDisplayTitle(meta), data });
     }
     fs.writeFileSync(outPath, JSON.stringify(bundle, null, 2), 'utf8');
     return { count: bundle.length, outPath };
@@ -599,26 +610,6 @@ class LibraryStore {
       fs.rmSync(tmp, { force: true });
     }
     return next;
-  }
-
-  addBookmark({ title, url }) {
-    const settings = this.getSettings();
-    const cleanUrl = String(url || '').trim();
-    if (!cleanUrl) throw new Error('URL is required');
-    const cleanTitle = String(title || '').trim() || cleanUrl.replace(/^https?:\/\//i, '').slice(0, 28);
-    const existing = settings.bookmarks.find((b) => b.url === cleanUrl);
-    if (existing) {
-      existing.title = cleanTitle;
-    } else {
-      settings.bookmarks.push({ id: uid('bm'), title: cleanTitle, url: cleanUrl });
-    }
-    return this.saveSettings({ bookmarks: settings.bookmarks });
-  }
-
-  removeBookmark(id) {
-    const settings = this.getSettings();
-    const next = settings.bookmarks.filter((b) => b.id !== id);
-    return this.saveSettings({ bookmarks: next });
   }
 }
 

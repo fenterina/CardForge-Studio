@@ -30,7 +30,6 @@ contextBridge.exposeInMainWorld('cardForge', {
 
   // Cards
   listCards: (filters) => ipcRenderer.invoke('cards:list', filters),
-  getCard: (id) => ipcRenderer.invoke('cards:get', id),
   createCard: (spec) => ipcRenderer.invoke('cards:create', spec),
   moveCards: (ids, targetBatchId, sourceBatchId) => ipcRenderer.invoke('cards:move', ids, targetBatchId, sourceBatchId),
   updateCard: (id, patch) => ipcRenderer.invoke('cards:update', id, patch),
@@ -50,7 +49,6 @@ contextBridge.exposeInMainWorld('cardForge', {
   pickArtFile: () => ipcRenderer.invoke('dialog:pickArt'),
   importCardConjurer: (batchId) => ipcRenderer.invoke('dialog:importCardConjurer', batchId),
   exportBatchBundle: (batchId) => ipcRenderer.invoke('dialog:exportBatchBundle', batchId),
-  exportCardBundle: (cardId) => ipcRenderer.invoke('dialog:exportCardBundle', cardId),
   downloadCardImages: (ids, format) => ipcRenderer.invoke('dialog:downloadCardImages', ids, format),
   onDownloadProgress: (cb) => {
     const listener = (_evt, progress) => cb(progress);
@@ -62,14 +60,11 @@ contextBridge.exposeInMainWorld('cardForge', {
   setEditorVisible: (visible) => ipcRenderer.invoke('editor:setVisible', visible),
   openCardInEditor: (cardId) => ipcRenderer.invoke('editor:openCard', cardId),
   saveFromEditor: (opts) => ipcRenderer.invoke('editor:saveCurrent', opts),
-  exportPngFromEditor: () => ipcRenderer.invoke('editor:exportPng'),
   reloadEditor: () => ipcRenderer.invoke('editor:reload'),
   resetEditorBlank: () => ipcRenderer.invoke('editor:resetBlank'),
-  fitEditorArt: () => ipcRenderer.invoke('editor:fitArt'),
   undoEditor: () => ipcRenderer.invoke('editor:undo'),
   redoEditor: () => ipcRenderer.invoke('editor:redo'),
   getEditorHistoryState: () => ipcRenderer.invoke('editor:getHistoryState'),
-  getEditorZoom: () => ipcRenderer.invoke('editor:getZoom'),
   setEditorZoom: (factor) => ipcRenderer.invoke('editor:setZoom', factor),
   stepEditorZoom: (direction) => ipcRenderer.invoke('editor:zoomStep', direction),
 
@@ -104,11 +99,6 @@ contextBridge.exposeInMainWorld('cardForge', {
     const listener = (_evt, payload) => cb(payload);
     ipcRenderer.on('editor:status', listener);
     return () => ipcRenderer.removeListener('editor:status', listener);
-  },
-  onEditorZoomChanged: (cb) => {
-    const listener = (_evt, payload) => cb(payload);
-    ipcRenderer.on('editor:zoomChanged', listener);
-    return () => ipcRenderer.removeListener('editor:zoomChanged', listener);
   },
   onEditorSaveShortcut: (cb) => {
     const listener = () => cb();
