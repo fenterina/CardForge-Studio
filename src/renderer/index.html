@@ -272,6 +272,20 @@
             <button id="btn-empty-import" class="btn btn-ghost">Import .cardconjurer</button>
           </div>
         </div>
+
+        <div id="offline-state" class="empty-state offline-state" hidden>
+          <div class="offline-state-icon" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22.61 16.95A5 5 0 0 0 18 10h-1.26a8 8 0 0 0-7.05-6M5 5a8 8 0 0 0 4 15h9a5 5 0 0 0 1.7-.3"/>
+              <line x1="1" y1="1" x2="23" y2="23"/>
+            </svg>
+          </div>
+          <h2 id="offline-state-title">Must be connected to the internet</h2>
+          <p id="offline-state-text">Connect to the internet to view and edit cards in this Shared Space. Your batches stay safe in the cloud.</p>
+          <div class="empty-actions">
+            <button id="btn-offline-retry" class="btn btn-primary" type="button">Try again</button>
+          </div>
+        </div>
       </div>
 
       <div id="selection-bar" class="selection-bar" role="group" aria-label="Selected card actions" hidden>

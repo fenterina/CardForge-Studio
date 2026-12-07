@@ -1120,9 +1120,10 @@ function createWindow() {
     if (!cloudSync) return;
     const auth = cloudSync.getAuthState();
     mainWindow?.webContents.send('cloud:authChanged', auth);
-    if (auth.signedIn) {
+    if (auth.signedIn || auth.spaceCount > 0) {
       mainWindow?.webContents.send('library:changed');
-    } else {
+    }
+    if (!auth.signedIn) {
       cloudSync.syncSilently({ minIntervalMs: 5000 }).catch(() => {});
     }
   });
@@ -1322,18 +1323,30 @@ function registerIpc(updates) {
   ipcMain.handle('cloud:updateDisplayName', (_e, name) => cloudSync.updateDisplayName(name));
   ipcMain.handle('cloud:setR2WorkerUrl', (_e, url) => cloudSync.setR2WorkerUrl(url));
   ipcMain.handle('cloud:syncNow', async () => {
-    if (!cloudSync.user) {
-      await cloudSync.init();
-    } else {
-      await cloudSync.refreshAll();
-      cloudSync.syncSubscriptions();
-      cloudSync.startAutoSync();
+    try {
+      if (!cloudSync.user) {
+        await cloudSync.init();
+        if (!cloudSync.user) {
+          throw new Error('Must be connected to the internet to sync Shared Spaces.');
+        }
+      } else {
+        await cloudSync.refreshAll();
+        cloudSync.syncSubscriptions();
+        cloudSync.startAutoSync();
+      }
+      const auth = cloudSync.getAuthState();
+      mainWindow?.webContents.send('cloud:authChanged', auth);
+      mainWindow?.webContents.send('library:changed');
+      return auth;
+    } catch (err) {
+      cloudSync.offline = true;
+      cloudSync.connected = false;
+      mainWindow?.webContents.send('cloud:authChanged', cloudSync.getAuthState());
+      mainWindow?.webContents.send('library:changed');
+      throw err;
     }
-    const auth = cloudSync.getAuthState();
-    mainWindow?.webContents.send('cloud:authChanged', auth);
-    mainWindow?.webContents.send('library:changed');
-    return auth;
   });
+  ipcMain.handle('cloud:setOnline', (_e, isOnline) => cloudSync.setNetworkOnline(Boolean(isOnline)));
   ipcMain.handle('cloud:getPresence', () => cloudSync.getPresenceSnapshot());
 
   // Batches (Local + Shared)
@@ -1398,10 +1411,73 @@ function registerIpc(updates) {
     return store.createCard(spec);
   });
   ipcMain.handle('cards:move', async (_e, ids, targetBatchId, sourceBatchId) => {
-    if (cloudSync?.hasBatch(targetBatchId)) {
-      return cloudSync.moveCards(ids, targetBatchId);
+    const uniqueIds = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
+    if (!uniqueIds.length) throw new Error('Select at least one card to move.');
+
+    const cloudIds = uniqueIds.filter((id) => cloudSync?.hasCard(id));
+    const localIds = uniqueIds.filter((id) => !cloudSync?.hasCard(id));
+    const targetIsCloud = Boolean(cloudSync?.hasBatch(targetBatchId));
+
+    // Destination is a Shared Space batch
+    if (targetIsCloud) {
+      let totalMoved = 0;
+      let batchName = cloudSync.batches.get(targetBatchId)?.name || 'Shared Batch';
+
+      if (cloudIds.length) {
+        const res = await cloudSync.moveCards(cloudIds, targetBatchId);
+        totalMoved += res.count || 0;
+        if (res.batchName) batchName = res.batchName;
+      }
+
+      if (localIds.length) {
+        const localCards = localIds.map((id) => store.getCard(id)).filter(Boolean);
+        if (localCards.length) {
+          const uploaded = await cloudSync.uploadLocalCardsToBatch({
+            localCards,
+            targetBatchId,
+          });
+          // Remove local copies ONLY after cloud upload succeeds
+          const movedLocalIds = localCards.map((c) => c.id);
+          store.deleteCards(movedLocalIds);
+          if (activeCardId && movedLocalIds.includes(activeCardId)) {
+            const idx = movedLocalIds.indexOf(activeCardId);
+            activeCardId = uploaded.cardIds?.[idx] || null;
+            activeCardRevision = activeCardId ? 1 : null;
+            cloudSync.setEditingCard(activeCardId);
+            mainWindow?.webContents.send('editor:cardChanged', { cardId: activeCardId });
+          }
+          totalMoved += uploaded.count || 0;
+          if (uploaded.batchName) batchName = uploaded.batchName;
+        }
+      }
+
+      return { count: totalMoved, batchName, shared: true };
     }
-    return store.moveCards(ids, targetBatchId, sourceBatchId);
+
+    // Destination is a Local Space batch
+    let totalMoved = 0;
+    let batchName = store.listBatches().find((b) => b.id === targetBatchId)?.name || 'Batch';
+
+    if (localIds.length) {
+      const res = store.moveCards(localIds, targetBatchId, sourceBatchId);
+      totalMoved += res.count || 0;
+      if (res.batchName) batchName = res.batchName;
+    }
+
+    if (cloudIds.length) {
+      const downloaded = await cloudSync.downloadCardsForLocalCopy(cloudIds);
+      if (downloaded.length) {
+        const imported = store.importCardsToBatch(targetBatchId, downloaded);
+        totalMoved += imported.count || 0;
+        if (imported.batchName) batchName = imported.batchName;
+      }
+    }
+
+    return {
+      count: totalMoved,
+      batchName,
+      copiedToLocal: cloudIds.length > 0 && localIds.length === 0,
+    };
   });
   ipcMain.handle('cards:update', async (_e, id, patch) => {
     if (cloudSync?.hasCard(id)) return cloudSync.updateCard(id, patch);

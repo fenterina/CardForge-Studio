@@ -186,6 +186,70 @@ test('reorderBatches persists custom order for both local spaces and cloud space
   assert.deepEqual(new LibraryStore(dir).getCloudBatchOrder().cloud_space_1, ['cb_3', 'cb_1', 'cb_2']);
 });
 
+test('uploadLocalCardsToBatch transfers local cards with media into a Shared Space batch', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-transfer-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new LibraryStore(dir);
+  const localBatch = store.createBatch({ name: 'December 4', spaceId: DEFAULT_LOCAL_SPACE_ID });
+  const localCard = store.createCard({
+    batchId: localBatch.id,
+    title: 'Twelve Ways to Misbehave',
+    printType: 'holo',
+    style: 'borderless',
+    status: 'draft',
+    customer: 'YVOC',
+  });
+
+  const mgr = new CloudSyncService({ rootDir: dir, store, autoSyncIntervalMs: 0 });
+  mgr.user = { id: 'user_1', email: 'test@example.com' };
+  mgr.spaces.set('cspace_1', { id: 'cspace_1', name: 'YVOC', kind: 'cloud', role: 'owner' });
+  mgr.batches.set('cbatch_1', { id: 'cbatch_1', spaceId: 'cspace_1', name: 'December 6', kind: 'cloud' });
+
+  let insertedRows = null;
+  mgr.supabase = {
+    from: (table) => ({
+      insert: async (rows) => {
+        if (table === 'cards') insertedRows = rows;
+        return { error: null };
+      },
+    }),
+  };
+
+  const fullLocal = store.getCard(localCard.id);
+  const res = await mgr.uploadLocalCardsToBatch({
+    localCards: [fullLocal],
+    targetBatchId: 'cbatch_1',
+  });
+
+  assert.equal(res.count, 1);
+  assert.equal(res.batchName, 'December 6');
+  assert.equal(res.spaceName, 'YVOC');
+  assert.equal(insertedRows.length, 1);
+  assert.equal(insertedRows[0].space_id, 'cspace_1');
+  assert.equal(insertedRows[0].batch_id, 'cbatch_1');
+  assert.equal(insertedRows[0].title, 'Twelve Ways to Misbehave');
+  assert.equal(insertedRows[0].print_type, 'holo');
+  assert.equal(mgr.cards.has(insertedRows[0].id), true);
+
+  // Verify local import helper for Shared -> Local card copy preserves metadata
+  const imported = store.importCardsToBatch(localBatch.id, [
+    {
+      title: '{i}Shared Card{/i}',
+      libraryTitle: 'Clean Shared Title',
+      printType: 'front-back',
+      style: 'borderless',
+      status: 'ready',
+      customer: 'Client B',
+      notes: 'Copied from YVOC',
+    },
+  ]);
+  assert.equal(imported.count, 1);
+  const importedCard = store.getCard(imported.cardIds[0]);
+  assert.equal(importedCard.displayTitle, 'Clean Shared Title');
+  assert.equal(importedCard.printType, 'front-back');
+  assert.equal(importedCard.status, 'ready');
+});
+
 function makeFakeSupabase({ spaces = [], batches = [], cards = [], members = [], setSessionImpl = null } = {}) {
   const subscribedChannels = [];
   const makeQuery = (rows) => ({
@@ -317,4 +381,63 @@ test('init preserves persisted session on transient network error and recovers a
   assert.equal(recovered, true);
   assert.equal(mgr.getAuthState().signedIn, true);
   assert.equal(mgr.listSpaces().length, 1);
+});
+
+test('shared spaces and batches stay visible offline from cached snapshot and clear on signOut', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-offline-cache-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // First session online: syncs YVOC + December 6 and writes spaces-snapshot.json
+  const onlineMgr = new CloudSyncService({ rootDir: dir, autoSyncIntervalMs: 0 });
+  t.after(() => onlineMgr.dispose());
+  onlineMgr.savePersistedSession({ access_token: 'tok-a', refresh_token: 'ref-a' });
+  onlineMgr.supabase = makeFakeSupabase({
+    members: [{ space_id: 'sp-yvoc', role: 'owner' }],
+    spaces: [{ id: 'sp-yvoc', name: 'YVOC', description: '', owner_id: 'u1', invite_code: 'CF-1234', updated_at: '2026-12-07T07:00:00Z' }],
+    batches: [{ id: 'cbatch_dec6', space_id: 'sp-yvoc', name: 'December 6', description: '', created_by: 'u1', updated_at: '2026-12-07T08:00:00Z' }],
+    cards: [
+      { id: 'ccard_1', space_id: 'sp-yvoc', batch_id: 'cbatch_dec6', title: 'Card 1', revision: 1, updated_at: '2026-12-07T08:00:00Z' },
+      { id: 'ccard_2', space_id: 'sp-yvoc', batch_id: 'cbatch_dec6', title: 'Card 2', revision: 1, updated_at: '2026-12-07T08:01:00Z' },
+    ],
+  });
+  await onlineMgr.init();
+  assert.equal(fs.existsSync(onlineMgr.snapshotFile), true);
+  assert.equal(onlineMgr.listBatches()[0].offline, false);
+  assert.equal(onlineMgr.listCards({ batchId: 'cbatch_dec6' }).length, 2);
+
+  // Drop connection mid-session -> spaces/batches stay visible with offline:true, cards gated
+  onlineMgr.setNetworkOnline(false);
+  assert.equal(onlineMgr.listSpaces().length, 1);
+  assert.equal(onlineMgr.listSpaces()[0].offline, true);
+  assert.equal(onlineMgr.listBatches()[0].name, 'December 6');
+  assert.equal(onlineMgr.listBatches()[0].offline, true);
+  assert.equal(onlineMgr.listCards({ batchId: 'cbatch_dec6' }).length, 0);
+
+  // Cold restart completely offline -> cached YVOC + December 6 (count 2) still appear in sidebar
+  const offlineMgr = new CloudSyncService({ rootDir: dir, autoSyncIntervalMs: 0 });
+  t.after(() => offlineMgr.dispose());
+  offlineMgr.supabase = makeFakeSupabase({
+    setSessionImpl: async () => ({
+      data: { session: null },
+      error: { name: 'AuthRetryableFetchError', message: 'fetch failed', status: 0 },
+    }),
+  });
+  const offlineAuth = await offlineMgr.init();
+  assert.equal(offlineAuth.offline, true);
+  assert.equal(offlineAuth.hasPersistedSession, true);
+  assert.equal(offlineAuth.cachedUser?.email, 'owner@example.com');
+  assert.equal(offlineMgr.listSpaces().length, 1);
+  assert.equal(offlineMgr.listSpaces()[0].name, 'YVOC');
+  assert.equal(offlineMgr.listSpaces()[0].offline, true);
+  assert.equal(offlineMgr.listBatches().length, 1);
+  assert.equal(offlineMgr.listBatches()[0].name, 'December 6');
+  assert.equal(offlineMgr.listBatches()[0].cardCount, 2);
+  assert.equal(offlineMgr.listBatches()[0].offline, true);
+  assert.equal(offlineMgr.listCards({ batchId: 'cbatch_dec6' }).length, 0);
+
+  // Explicit signOut clears cached snapshot
+  offlineMgr.supabase.auth.signOut = async () => ({ error: null });
+  await offlineMgr.signOut();
+  assert.equal(fs.existsSync(offlineMgr.snapshotFile), false);
+  assert.equal(offlineMgr.listSpaces().length, 0);
 });

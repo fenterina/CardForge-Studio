@@ -1,7 +1,7 @@
 {
   "name": "cardforge-studio",
   "productName": "CardForge Studio",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "description": "Standalone desktop custom TCG card studio with Canva-style batch library, live CardConjurer editor, and local automation API.",
   "main": "src/main/main.js",
   "author": "YVOCanvas",

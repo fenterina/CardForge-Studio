@@ -110,6 +110,7 @@ class CloudSyncService {
 
     this.sessionFile = path.join(rootDir, 'cloud-session.dat');
     this.cacheDir = path.join(rootDir, 'cloud-cache');
+    this.snapshotFile = path.join(this.cacheDir, 'spaces-snapshot.json');
     fs.mkdirSync(this.cacheDir, { recursive: true });
 
     this.supabase = createClient(CLOUD_CONFIG.supabaseUrl, CLOUD_CONFIG.supabasePublishableKey, {
@@ -125,8 +126,11 @@ class CloudSyncService {
 
     this.session = null;
     this.user = null;
+    this.cachedUser = null;
     this.profile = null;
     this.connected = false;
+    this.offline = false;
+    this.hasLiveSynced = false;
 
     this.spaces = new Map(); // spaceId -> space obj (with role)
     this.batches = new Map(); // batchId -> batch obj
@@ -145,6 +149,8 @@ class CloudSyncService {
     this.syncInFlight = null;
     this.lastSyncedAt = 0;
     this.disposed = false;
+
+    this.loadCachedSnapshot();
 
     this.supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (nextSession) {
@@ -210,6 +216,89 @@ class CloudSyncService {
     } catch {}
   }
 
+  saveCachedSnapshot() {
+    if (!this.user || !this.hasLiveSynced) return;
+    try {
+      const batchCardCounts = {};
+      const spaceCardCounts = {};
+      for (const c of this.cards.values()) {
+        batchCardCounts[c.batchId] = (batchCardCounts[c.batchId] || 0) + 1;
+        spaceCardCounts[c.spaceId] = (spaceCardCounts[c.spaceId] || 0) + 1;
+      }
+      const authUser = this.getAuthState().user;
+      const payload = {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        user: authUser,
+        spaces: [...this.spaces.values()].map((s) => ({
+          id: s.id,
+          kind: 'cloud',
+          name: s.name,
+          description: s.description || '',
+          ownerId: s.ownerId,
+          inviteCode: s.inviteCode,
+          defaultInviteRole: s.defaultInviteRole || 'editor',
+          role: s.role || 'viewer',
+          createdAt: s.createdAt,
+          updatedAt: s.updatedAt,
+          cachedCardCount: spaceCardCounts[s.id] || 0,
+        })),
+        batches: [...this.batches.values()].map((b) => ({
+          id: b.id,
+          kind: 'cloud',
+          spaceId: b.spaceId,
+          name: b.name,
+          description: b.description || '',
+          createdBy: b.createdBy,
+          createdAt: b.createdAt,
+          updatedAt: b.updatedAt,
+          cachedCardCount: batchCardCounts[b.id] || 0,
+        })),
+      };
+      fs.mkdirSync(this.cacheDir, { recursive: true });
+      const tmp = `${this.snapshotFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+      fs.renameSync(tmp, this.snapshotFile);
+    } catch {}
+  }
+
+  loadCachedSnapshot() {
+    if (!fs.existsSync(this.sessionFile) || !fs.existsSync(this.snapshotFile)) return false;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.snapshotFile, 'utf8'));
+      if (!raw || !Array.isArray(raw.spaces) || !Array.isArray(raw.batches)) return false;
+      this.cachedUser = raw.user || null;
+      this.spaces.clear();
+      for (const s of raw.spaces) {
+        if (!s?.id) continue;
+        this.spaces.set(s.id, {
+          ...s,
+          kind: 'cloud',
+          cachedCardCount: Number(s.cachedCardCount) || 0,
+        });
+      }
+      this.batches.clear();
+      for (const b of raw.batches) {
+        if (!b?.id || !this.spaces.has(b.spaceId)) continue;
+        this.batches.set(b.id, {
+          ...b,
+          kind: 'cloud',
+          cachedCardCount: Number(b.cachedCardCount) || 0,
+        });
+      }
+      return this.spaces.size > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  clearCachedSnapshot() {
+    this.cachedUser = null;
+    try {
+      fs.rmSync(this.snapshotFile, { force: true });
+    } catch {}
+  }
+
   async init() {
     if (this.disposed) return this.getAuthState();
     if (this.initInFlight) return this.initInFlight;
@@ -217,20 +306,33 @@ class CloudSyncService {
     this.initInFlight = (async () => {
       const persisted = this.loadPersistedSession();
       if (!persisted) return this.getAuthState();
+      if (this.spaces.size === 0) this.loadCachedSnapshot();
       try {
         const { data, error } = await this.supabase.auth.setSession(persisted);
         if (error || !data?.session) {
           if (isAuthRejectionError(error)) {
             this.clearPersistedSession();
+            this.clearCachedSnapshot();
+            this.spaces.clear();
+            this.batches.clear();
+            this.cards.clear();
+            this.offline = false;
             this.stopAutoSync();
+            this.onAuthChanged(this.getAuthState());
+            this.emitLibraryChanged();
           } else {
+            this.offline = true;
+            this.connected = false;
             this.startAutoSync();
             this.scheduleReconnect(5000);
+            this.onAuthChanged(this.getAuthState());
+            this.emitLibraryChanged();
           }
           return this.getAuthState();
         }
         this.session = data.session;
         this.user = data.session.user;
+        this.cachedUser = null;
         this.savePersistedSession(data.session);
         await this.ensureProfile();
         await this.refreshAll();
@@ -239,10 +341,14 @@ class CloudSyncService {
         this.onAuthChanged(this.getAuthState());
         this.emitLibraryChanged();
       } catch {
-        // Offline startup: keep session file intact and retry automatically when connectivity returns
+        // Offline startup: keep persisted session and cached Shared Spaces visible so the user
+        // never thinks their batches disappeared, and retry automatically when online.
+        this.offline = true;
         this.connected = false;
         this.startAutoSync();
         this.scheduleReconnect(5000);
+        this.onAuthChanged(this.getAuthState());
+        this.emitLibraryChanged();
       }
       return this.getAuthState();
     })();
@@ -255,9 +361,14 @@ class CloudSyncService {
   }
 
   getAuthState() {
+    const hasSession = Boolean(this.user && this.session);
+    const hasPersisted = !hasSession && fs.existsSync(this.sessionFile);
     return {
-      signedIn: Boolean(this.user && this.session),
-      connected: this.connected,
+      signedIn: hasSession,
+      connected: hasSession && this.connected && !this.offline,
+      offline: Boolean(this.offline),
+      hasPersistedSession: hasPersisted,
+      cachedUser: !hasSession && hasPersisted ? this.cachedUser : null,
       user: this.user
         ? {
             id: this.user.id,
@@ -474,13 +585,17 @@ class CloudSyncService {
     } catch {}
     this.session = null;
     this.user = null;
+    this.cachedUser = null;
     this.profile = null;
     this.connected = false;
+    this.offline = false;
+    this.hasLiveSynced = false;
     this.spaces.clear();
     this.batches.clear();
     this.cards.clear();
     this.presenceBySpace.clear();
     this.clearPersistedSession();
+    this.clearCachedSnapshot();
     this.onAuthChanged(this.getAuthState());
     this.emitLibraryChanged();
     return { auth: this.getAuthState() };
@@ -504,6 +619,9 @@ class CloudSyncService {
   emitLibraryChanged() {
     clearTimeout(this.changeDebounceTimer);
     this.changeDebounceTimer = setTimeout(() => {
+      if (this.user && this.hasLiveSynced) {
+        this.saveCachedSnapshot();
+      }
       this.onLibraryChanged();
     }, 80);
   }
@@ -565,6 +683,7 @@ class CloudSyncService {
       }
 
       const wasConnected = this.connected;
+      const wasOffline = this.offline;
       const prevSpaceCount = this.spaces.size;
       try {
         const { changed } = await this.refreshAll();
@@ -572,15 +691,18 @@ class CloudSyncService {
           await this.teardownSubscriptions();
         }
         this.syncSubscriptions();
-        if (changed || !wasConnected || prevSpaceCount !== this.spaces.size) {
+        if (changed || !wasConnected || wasOffline || prevSpaceCount !== this.spaces.size) {
           this.onAuthChanged(this.getAuthState());
           this.emitLibraryChanged();
         }
         return changed;
       } catch {
-        if (this.connected) {
-          this.connected = false;
+        const flippedOffline = !this.offline || this.connected;
+        this.offline = true;
+        this.connected = false;
+        if (flippedOffline) {
           this.onAuthChanged(this.getAuthState());
+          this.emitLibraryChanged();
         }
         this.scheduleReconnect(10000);
         return false;
@@ -592,6 +714,22 @@ class CloudSyncService {
     } finally {
       this.syncInFlight = null;
     }
+  }
+
+  setNetworkOnline(isOnline) {
+    if (this.disposed) return this.getAuthState();
+    if (!isOnline) {
+      const changed = !this.offline || this.connected;
+      this.offline = true;
+      this.connected = false;
+      if (changed) {
+        this.onAuthChanged(this.getAuthState());
+        this.emitLibraryChanged();
+      }
+      return this.getAuthState();
+    }
+    this.syncSilently({ force: true, resubscribe: true }).catch(() => {});
+    return this.getAuthState();
   }
 
   dispose() {
@@ -658,7 +796,10 @@ class CloudSyncService {
       this.cards.set(row.id, mapCardRow(row));
     }
 
+    this.offline = false;
+    this.hasLiveSynced = true;
     this.lastSyncedAt = Date.now();
+    this.saveCachedSnapshot();
     const afterSig = this.computeSnapshotSignature();
     return { changed: beforeSig !== afterSig };
   }
@@ -1006,10 +1147,12 @@ class CloudSyncService {
     for (const c of this.cards.values()) {
       cardCounts[c.spaceId] = (cardCounts[c.spaceId] || 0) + 1;
     }
+    const isOffline = Boolean(this.offline || !this.hasLiveSynced);
     return [...this.spaces.values()].map((s) => ({
       ...s,
+      offline: isOffline,
       batchCount: batchCounts[s.id] || 0,
-      cardCount: cardCounts[s.id] || 0,
+      cardCount: this.hasLiveSynced ? (cardCounts[s.id] || 0) : (Number(s.cachedCardCount) || 0),
     }));
   }
 
@@ -1018,14 +1161,17 @@ class CloudSyncService {
     for (const c of this.cards.values()) {
       counts[c.batchId] = (counts[c.batchId] || 0) + 1;
     }
+    const isOffline = Boolean(this.offline || !this.hasLiveSynced);
     return [...this.batches.values()].map((b) => ({
       ...b,
+      offline: isOffline,
       role: this.spaces.get(b.spaceId)?.role || 'viewer',
-      cardCount: counts[b.id] || 0,
+      cardCount: this.hasLiveSynced ? (counts[b.id] || 0) : (Number(b.cachedCardCount) || 0),
     }));
   }
 
   listCards({ spaceId = null, batchId = null, search = '', style = '', status = '', sort = 'updated-desc' } = {}) {
+    if (this.offline || !this.hasLiveSynced) return [];
     const q = String(search || '').trim().toLowerCase();
     const presence = this.getPresenceSnapshot();
     const filtered = [...this.cards.values()]
@@ -1404,6 +1550,148 @@ class CloudSyncService {
     };
   }
 
+  async uploadLocalCardsToBatch({ localCards, targetBatchId, onProgress = () => {} }) {
+    if (!this.user) throw new Error('Sign in to transfer cards to a Shared Space.');
+    const target = this.batches.get(targetBatchId);
+    if (!target) throw new Error('Destination shared batch not found.');
+    const targetSpaceId = target.spaceId;
+    const targetSpace = this.spaces.get(targetSpaceId);
+    if (!targetSpace) throw new Error('Shared Space not found.');
+    if (!this.canEditSpace(targetSpaceId)) throw new Error('You have view-only access in this Shared Space.');
+    if (!Array.isArray(localCards) || !localCards.length) {
+      return { count: 0, batchName: target.name, spaceName: targetSpace.name, cardIds: [] };
+    }
+
+    const now = new Date().toISOString();
+    const total = localCards.length;
+    let completed = 0;
+    const preparedRows = [];
+    const concurrency = 4;
+
+    for (let i = 0; i < localCards.length; i += concurrency) {
+      const chunk = localCards.slice(i, i + concurrency);
+      const chunkRows = await Promise.all(
+        chunk.map(async (item) => {
+          const cloudCardId = uid('ccard');
+          let artKey = null;
+          let thumbKey = null;
+          const cardData = item.cardData ? JSON.parse(JSON.stringify(item.cardData)) : {};
+
+          if (item.artFile && fs.existsSync(this.store.artFilePath(item.artFile))) {
+            const abs = this.store.artFilePath(item.artFile);
+            const ext = path.extname(item.artFile).toLowerCase() || '.png';
+            const cleanName = `${safeFileName(item.displayTitle || item.title)}-${crypto.randomBytes(3).toString('hex')}${ext}`;
+            artKey = `spaces/${targetSpaceId}/art/${cleanName}`;
+            await this.uploadMedia(artKey, fs.readFileSync(abs), MIME_BY_EXT[ext] || 'image/png');
+            cardData.artSource = `cloud-art://${artKey}`;
+          } else if (typeof cardData.artSource === 'string' && cardData.artSource.startsWith('data:image/')) {
+            const decoded = dataUrlToBuffer(cardData.artSource);
+            if (decoded) {
+              const cleanName = `${safeFileName(item.displayTitle || item.title)}-${crypto.randomBytes(3).toString('hex')}${decoded.ext}`;
+              artKey = `spaces/${targetSpaceId}/art/${cleanName}`;
+              await this.uploadMedia(artKey, decoded.buffer, decoded.contentType);
+              cardData.artSource = `cloud-art://${artKey}`;
+            }
+          }
+
+          const thumbAbs = item.thumbFile ? path.join(this.store.thumbsDir, item.thumbFile) : this.store.thumbFilePath(item.id);
+          if (item.hasThumb && fs.existsSync(thumbAbs)) {
+            const rawThumb = fs.readFileSync(thumbAbs);
+            const compressed = compressThumbBuffer(rawThumb, 'image/png', this.nativeImage);
+            thumbKey = `spaces/${targetSpaceId}/thumbs/${cloudCardId}${compressed.ext}`;
+            await this.uploadMedia(thumbKey, compressed.buffer, compressed.contentType);
+          }
+
+          completed += 1;
+          onProgress(completed, total);
+
+          return {
+            id: cloudCardId,
+            space_id: targetSpaceId,
+            batch_id: targetBatchId,
+            print_type: printFolder(item.printType) ? item.printType : null,
+            title: item.title || 'Untitled Card',
+            library_title: item.libraryTitle || null,
+            card_type: item.type || '',
+            mana: item.mana || '',
+            pt: item.pt || '',
+            style: item.style || 'borderless',
+            colors: Array.isArray(item.colors) && item.colors.length ? item.colors : ['M'],
+            status: item.status || 'draft',
+            customer: item.customer || '',
+            notes: item.notes || '',
+            art_key: artKey,
+            thumb_key: thumbKey,
+            card_data: cardData,
+            revision: 1,
+            updated_by: this.user.id,
+            created_at: item.createdAt || now,
+            updated_at: now,
+          };
+        })
+      );
+      preparedRows.push(...chunkRows);
+    }
+
+    const { error: cardsErr } = await this.supabase.from('cards').insert(preparedRows);
+    if (cardsErr) {
+      throw new Error(`Could not transfer card(s) to Shared Space: ${cardsErr.message}`);
+    }
+
+    for (const row of preparedRows) {
+      this.cards.set(row.id, mapCardRow(row));
+    }
+    this.emitLibraryChanged();
+    return {
+      count: preparedRows.length,
+      batchName: target.name,
+      spaceName: targetSpace.name,
+      cardIds: preparedRows.map((r) => r.id),
+    };
+  }
+
+  async downloadCardsForLocalCopy(cardIds) {
+    const items = [];
+    for (const id of cardIds) {
+      const card = this.cards.get(id);
+      if (!card) continue;
+      let artPath = null;
+      if (card.artKey) {
+        try { artPath = await this.ensureMediaCached(card.artKey); } catch {}
+      }
+      let thumbDataUrl = null;
+      if (card.thumbKey) {
+        try {
+          const thumbAbs = await this.ensureMediaCached(card.thumbKey);
+          const ext = path.extname(thumbAbs).toLowerCase();
+          if (ext === '.png') {
+            thumbDataUrl = `data:image/png;base64,${fs.readFileSync(thumbAbs).toString('base64')}`;
+          } else if (this.nativeImage) {
+            const img = this.nativeImage.createFromPath(thumbAbs);
+            if (!img.isEmpty()) thumbDataUrl = img.toDataURL();
+          }
+        } catch {}
+      }
+      items.push({
+        printType: card.printType,
+        title: card.title,
+        libraryTitle: card.libraryTitle,
+        style: card.style,
+        type: card.type,
+        mana: card.mana,
+        pt: card.pt,
+        colors: card.colors,
+        status: card.status,
+        customer: card.customer,
+        notes: card.notes,
+        artPath,
+        thumbDataUrl,
+        cardData: card.cardData ? JSON.parse(JSON.stringify(card.cardData)) : null,
+      });
+    }
+    return items;
+  }
+
   // ---- Copy Shared Batch → Local Space ----
 
   async downloadBatchForLocalCopy(batchId) {
@@ -1712,26 +2000,103 @@ class CloudSyncService {
     const target = this.batches.get(targetBatchId);
     if (!target) throw new Error('Destination shared batch not found.');
     if (!this.canEditSpace(target.spaceId)) throw new Error('You have view-only access in this space.');
-    const moving = ids.filter((id) => {
+
+    const sameSpace = [];
+    const crossSpace = [];
+    for (const id of ids) {
       const c = this.cards.get(id);
-      return c && c.batchId !== targetBatchId && c.spaceId === target.spaceId;
-    });
-    if (!moving.length) return { count: 0, batchName: target.name };
-    const now = new Date().toISOString();
-    const { error } = await this.supabase
-      .from('cards')
-      .update({ batch_id: targetBatchId, updated_at: now, updated_by: this.user.id })
-      .in('id', moving);
-    if (error) throw new Error(error.message);
-    for (const id of moving) {
-      const c = this.cards.get(id);
-      if (c) {
-        c.batchId = targetBatchId;
-        c.updatedAt = now;
-      }
+      if (!c || c.batchId === targetBatchId) continue;
+      if (c.spaceId === target.spaceId) sameSpace.push(id);
+      else crossSpace.push(c);
     }
-    this.emitLibraryChanged();
-    return { count: moving.length, batchName: target.name };
+
+    let movedCount = 0;
+    const now = new Date().toISOString();
+
+    if (sameSpace.length) {
+      const { error } = await this.supabase
+        .from('cards')
+        .update({ batch_id: targetBatchId, updated_at: now, updated_by: this.user.id })
+        .in('id', sameSpace);
+      if (error) throw new Error(error.message);
+      for (const id of sameSpace) {
+        const c = this.cards.get(id);
+        if (c) {
+          c.batchId = targetBatchId;
+          c.updatedAt = now;
+        }
+      }
+      movedCount += sameSpace.length;
+    }
+
+    if (crossSpace.length) {
+      const insertedRows = [];
+      const removableSourceIds = [];
+      for (const src of crossSpace) {
+        const newId = uid('ccard');
+        let nextArtKey = null;
+        let nextThumbKey = null;
+        const cardData = src.cardData ? JSON.parse(JSON.stringify(src.cardData)) : {};
+
+        if (src.artKey) {
+          try {
+            const artAbs = await this.ensureMediaCached(src.artKey);
+            const ext = path.extname(artAbs).toLowerCase() || '.png';
+            const cleanName = `${safeFileName(src.displayTitle || src.title)}-${crypto.randomBytes(3).toString('hex')}${ext}`;
+            nextArtKey = `spaces/${target.spaceId}/art/${cleanName}`;
+            await this.uploadMedia(nextArtKey, fs.readFileSync(artAbs), MIME_BY_EXT[ext] || 'image/png');
+            cardData.artSource = `cloud-art://${nextArtKey}`;
+          } catch {}
+        }
+        if (src.thumbKey) {
+          try {
+            const thumbAbs = await this.ensureMediaCached(src.thumbKey);
+            const ext = path.extname(thumbAbs).toLowerCase() || '.webp';
+            nextThumbKey = `spaces/${target.spaceId}/thumbs/${newId}${ext}`;
+            await this.uploadMedia(nextThumbKey, fs.readFileSync(thumbAbs), MIME_BY_EXT[ext] || 'image/webp');
+          } catch {}
+        }
+
+        insertedRows.push({
+          id: newId,
+          space_id: target.spaceId,
+          batch_id: targetBatchId,
+          print_type: printFolder(src.printType) ? src.printType : null,
+          title: src.title || 'Untitled Card',
+          library_title: src.libraryTitle || null,
+          card_type: src.type || '',
+          mana: src.mana || '',
+          pt: src.pt || '',
+          style: src.style || 'borderless',
+          colors: Array.isArray(src.colors) && src.colors.length ? src.colors : ['M'],
+          status: src.status || 'draft',
+          customer: src.customer || '',
+          notes: src.notes || '',
+          art_key: nextArtKey,
+          thumb_key: nextThumbKey,
+          card_data: cardData,
+          revision: 1,
+          updated_by: this.user.id,
+          created_at: src.createdAt || now,
+          updated_at: now,
+        });
+        if (this.canEditSpace(src.spaceId)) removableSourceIds.push(src.id);
+      }
+
+      const { error: insErr } = await this.supabase.from('cards').insert(insertedRows);
+      if (insErr) throw new Error(insErr.message);
+      for (const row of insertedRows) {
+        this.cards.set(row.id, mapCardRow(row));
+      }
+      if (removableSourceIds.length) {
+        await this.supabase.from('cards').delete().in('id', removableSourceIds);
+        for (const oldId of removableSourceIds) this.cards.delete(oldId);
+      }
+      movedCount += insertedRows.length;
+    }
+
+    if (movedCount > 0) this.emitLibraryChanged();
+    return { count: movedCount, batchName: target.name };
   }
 
   async deleteCards(ids) {

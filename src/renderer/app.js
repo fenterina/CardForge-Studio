@@ -88,6 +88,10 @@ const els = {
   deleteSelected: document.getElementById('btn-delete-selected'),
   cardsGrid: document.getElementById('cards-grid'),
   emptyState: document.getElementById('empty-state'),
+  offlineState: document.getElementById('offline-state'),
+  offlineStateTitle: document.getElementById('offline-state-title'),
+  offlineStateText: document.getElementById('offline-state-text'),
+  btnOfflineRetry: document.getElementById('btn-offline-retry'),
 
   modalNewCard: document.getElementById('modal-new-card'),
   formNewCard: document.getElementById('form-new-card'),
@@ -395,13 +399,41 @@ function saveCollapsedSpaces() {
   } catch {}
 }
 
+function isCloudOffline() {
+  return !navigator.onLine || Boolean(state.cloudAuth?.offline);
+}
+
+function getSelectedCloudOfflineInfo() {
+  if (state.selectedSpaceId) {
+    const space = state.spaces.find((s) => s.id === state.selectedSpaceId);
+    if (space?.kind !== 'cloud') return null;
+    if (isCloudOffline() || space.offline) {
+      const connecting = navigator.onLine && !state.cloudAuth?.offline && Boolean(space.offline);
+      return { name: space.name, isSpace: true, connecting };
+    }
+    return null;
+  }
+  if (state.selectedBatchId && state.selectedBatchId !== 'all') {
+    const batch = state.batches.find((b) => b.id === state.selectedBatchId);
+    if (batch?.kind !== 'cloud') return null;
+    const space = state.spaces.find((s) => s.id === batch.spaceId);
+    if (isCloudOffline() || batch.offline || space?.offline) {
+      const connecting = navigator.onLine && !state.cloudAuth?.offline && Boolean(batch.offline || space?.offline);
+      return { name: batch.name, spaceName: space?.name || 'Shared Space', isSpace: false, connecting };
+    }
+  }
+  return null;
+}
+
 function renderBatches() {
   els.batchAllBtn.classList.toggle('is-active', state.selectedBatchId === 'all' && !state.selectedSpaceId);
   els.moveToBatch.replaceChildren(new Option('Move to…', ''), ...batchOptions());
+  const globalOffline = isCloudOffline();
 
   els.batchList.innerHTML = state.spaces
     .map((space) => {
       const isCloud = space.kind === 'cloud';
+      const spaceOffline = isCloud && (globalOffline || Boolean(space.offline));
       const canEdit = space.role !== 'viewer';
       const collapsed = state.collapsedSpaces.has(space.id);
       const isActiveSpace = state.selectedSpaceId === space.id;
@@ -440,7 +472,7 @@ function renderBatches() {
                 <path d="M3 4.5 6 7.5 9 4.5" />
               </svg>
               <span class="space-name">${escapeHtml(space.name)}</span>
-              ${isCloud ? `<span class="space-badge">${space.role === 'viewer' ? 'View' : 'Shared'}</span>` : ''}
+              ${isCloud ? `<span class="space-badge ${spaceOffline ? 'is-offline' : ''}">${spaceOffline ? 'Offline' : (space.role === 'viewer' ? 'View' : 'Shared')}</span>` : ''}
             </button>
             ${canEdit ? `<button type="button" class="space-action-btn" data-space-new-batch="${escapeHtml(space.id)}" title="New batch in ${escapeHtml(space.name)}" aria-label="New batch in ${escapeHtml(space.name)}">
               <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
@@ -461,9 +493,10 @@ function renderBatches() {
 
   if (state.selectedSpaceId) {
     const s = state.spaces.find((x) => x.id === state.selectedSpaceId);
+    const sOffline = s?.kind === 'cloud' && (globalOffline || Boolean(s.offline));
     els.currentBatchTitle.textContent = s ? s.name : 'Space';
     els.currentBatchDesc.textContent = s?.kind === 'cloud'
-      ? `${s.description ? s.description + ' · ' : ''}Shared Space (${s.role}) · Live Sync`
+      ? `${s.description ? s.description + ' · ' : ''}Shared Space (${s.role}) · ${sOffline ? 'Offline' : 'Live Sync'}`
       : (s?.description || 'Local Space on this device');
   } else if (state.selectedBatchId === 'all') {
     els.currentBatchTitle.textContent = 'All Works';
@@ -471,8 +504,9 @@ function renderBatches() {
   } else {
     const b = state.batches.find((x) => x.id === state.selectedBatchId);
     const parentSpace = b ? state.spaces.find((s) => s.id === b.spaceId) : null;
+    const bOffline = parentSpace?.kind === 'cloud' && (globalOffline || Boolean(b?.offline || parentSpace?.offline));
     els.currentBatchTitle.textContent = b ? b.name : 'Batch';
-    const prefix = parentSpace?.kind === 'cloud' ? `${parentSpace.name} (Shared · Live Sync) · ` : '';
+    const prefix = parentSpace?.kind === 'cloud' ? `${parentSpace.name} (Shared · ${bOffline ? 'Offline' : 'Live Sync'}) · ` : '';
     els.currentBatchDesc.textContent = `${prefix}${b?.description || `${b?.cardCount || 0} card(s) in this batch`}`;
   }
 }
@@ -695,6 +729,31 @@ function cardThumbUrl(card, apiUrl) {
 }
 
 function renderCards() {
+  const cloudOfflineInfo = getSelectedCloudOfflineInfo();
+  if (cloudOfflineInfo) {
+    els.cardsGrid.innerHTML = '';
+    els.emptyState.hidden = true;
+    if (els.offlineState) {
+      els.offlineState.hidden = false;
+      if (els.offlineStateTitle) {
+        els.offlineStateTitle.textContent = cloudOfflineInfo.connecting
+          ? 'Connecting to Shared Space…'
+          : 'Must be connected to the internet';
+      }
+      if (els.offlineStateText) {
+        els.offlineStateText.textContent = cloudOfflineInfo.connecting
+          ? `Syncing "${cloudOfflineInfo.name}" from the cloud…`
+          : `"${cloudOfflineInfo.name}" is in a Shared Space and needs an internet connection to load. Your cards are safe in the cloud.`;
+      }
+      if (els.btnOfflineRetry) {
+        els.btnOfflineRetry.hidden = Boolean(cloudOfflineInfo.connecting);
+      }
+    }
+    return;
+  }
+
+  if (els.offlineState) els.offlineState.hidden = true;
+
   if (!state.cards.length) {
     els.cardsGrid.innerHTML = '';
     els.emptyState.hidden = false;
@@ -1179,16 +1238,29 @@ els.selectCards.addEventListener('click', toggleSelectionMode);
 
 async function moveToBatch(ids, targetBatchId, sourceBatchId) {
   if (!ids.length || !targetBatchId || refreshing || state.selectionBusy) return;
+  const targetBatch = state.batches.find((b) => b.id === targetBatchId);
+  const transferringToCloud = targetBatch?.kind === 'cloud';
   state.selectionBusy = true;
-  state.selectionProgress = 'Moving cards…';
+  state.selectionProgress = transferringToCloud ? 'Transferring to Shared Space…' : 'Moving cards…';
   renderSelection();
+  if (transferringToCloud && !state.selectionMode) {
+    showToast(`Transferring ${ids.length === 1 ? 'card' : `${ids.length} cards`} to ${targetBatch.name}…`, 5000);
+  }
   try {
-    const { count, batchName } = await api.moveCards(ids, targetBatchId, sourceBatchId);
+    const { count, batchName, copiedToLocal, shared } = await api.moveCards(ids, targetBatchId, sourceBatchId);
     for (const id of ids) state.selectedCards.delete(id);
     if (!state.selectedCards.size) state.selectionMode = false;
-    showToast(count ? `Moved ${count} ${count === 1 ? 'card' : 'cards'} to ${batchName}` : `Already in ${batchName}`);
+    if (!count) {
+      showToast(`Already in ${batchName}`);
+    } else if (copiedToLocal) {
+      showToast(`Copied ${count} ${count === 1 ? 'card' : 'cards'} to ${batchName} (local copy)`);
+    } else if (shared) {
+      showToast(`Transferred ${count} ${count === 1 ? 'card' : 'cards'} to ${batchName}`);
+    } else {
+      showToast(`Moved ${count} ${count === 1 ? 'card' : 'cards'} to ${batchName}`);
+    }
   } catch (err) {
-    showToast(err.message || 'Could not move the cards.', 5000);
+    showToast(cleanIpcError(err, 'Could not move the cards.'), 5000);
   } finally {
     state.selectionBusy = false;
     state.selectionProgress = '';
@@ -1300,6 +1372,8 @@ function destinationRow(e) {
   if (!draggedCards || refreshing || state.selectionBusy || !e.dataTransfer.types.includes(cardDragType)) return null;
   const row = e.target.closest('[data-batch-row]');
   if (!row || (draggedCards.sources.size === 1 && draggedCards.sources.has(row.dataset.batchRow))) return null;
+  const targetBatch = state.batches.find((b) => b.id === row.dataset.batchRow);
+  if (targetBatch?.kind === 'cloud' && targetBatch.role === 'viewer') return null;
   return row;
 }
 
@@ -1723,12 +1797,17 @@ function openNewBatchModal(spaceId = null) {
 function renderCloudAccountUi(auth) {
   state.cloudAuth = auth || state.cloudAuth;
   const signedIn = Boolean(state.cloudAuth?.signedIn);
-  const online = signedIn && Boolean(state.cloudAuth?.connected);
+  const cachedUser = !signedIn && state.cloudAuth?.hasPersistedSession ? state.cloudAuth?.cachedUser : null;
+  const online = signedIn && Boolean(state.cloudAuth?.connected) && navigator.onLine && !state.cloudAuth?.offline;
   if (els.accountStatusDot) els.accountStatusDot.classList.toggle('is-online', online);
   if (els.accountBtnLabel) {
-    els.accountBtnLabel.textContent = signedIn
-      ? (state.cloudAuth.user?.displayName || state.cloudAuth.user?.email || 'Account')
-      : 'Sign in to Share';
+    if (signedIn) {
+      els.accountBtnLabel.textContent = state.cloudAuth.user?.displayName || state.cloudAuth.user?.email || 'Account';
+    } else if (cachedUser) {
+      els.accountBtnLabel.textContent = `${cachedUser.displayName || cachedUser.email || 'Account'} (Offline)`;
+    } else {
+      els.accountBtnLabel.textContent = 'Sign in to Share';
+    }
   }
   const signedOutView = document.getElementById('account-signed-out-view');
   const signedInView = document.getElementById('account-signed-in-view');
@@ -2539,18 +2618,51 @@ api.onEditorHistoryState((history) => {
 api.onCloudAuthChanged((auth) => {
   const prevSignedIn = Boolean(state.cloudAuth?.signedIn);
   const prevSpaceCount = Number(state.cloudAuth?.spaceCount || 0);
+  const prevOffline = Boolean(state.cloudAuth?.offline);
+  const prevConnected = Boolean(state.cloudAuth?.connected);
   renderCloudAccountUi(auth);
   const nextSignedIn = Boolean(auth?.signedIn);
   const nextSpaceCount = Number(auth?.spaceCount || 0);
-  if (prevSignedIn !== nextSignedIn || prevSpaceCount !== nextSpaceCount) {
+  const nextOffline = Boolean(auth?.offline);
+  const nextConnected = Boolean(auth?.connected);
+  if (prevSignedIn !== nextSignedIn || prevSpaceCount !== nextSpaceCount || prevOffline !== nextOffline || prevConnected !== nextConnected) {
     refreshData();
   }
 });
 
+els.btnOfflineRetry?.addEventListener('click', async () => {
+  if (!navigator.onLine) {
+    showToast('Still offline — connect to the internet and try again.', 4000);
+    return;
+  }
+  const btn = els.btnOfflineRetry;
+  btn.disabled = true;
+  btn.textContent = 'Connecting…';
+  try {
+    const auth = await api.cloudSyncNow();
+    if (auth) renderCloudAccountUi(auth);
+    await refreshData();
+  } catch {
+    showToast('Must be connected to the internet to load this Shared Space.', 4000);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Try again';
+  }
+});
+
+window.addEventListener('offline', () => {
+  api.cloudSetOnline?.(false).catch(() => {});
+  renderCloudAccountUi({ ...(state.cloudAuth || {}), offline: true, connected: false });
+  renderBatches();
+  renderCards();
+});
+
 window.addEventListener('online', () => {
+  api.cloudSetOnline?.(true).catch(() => {});
   api.cloudSyncNow()
     .then((auth) => {
       if (auth) renderCloudAccountUi(auth);
+      refreshData();
     })
     .catch(() => {});
 });
@@ -2650,6 +2762,11 @@ api.onWindowMaximizedChanged(syncWindowMaxIcon);
     refreshBrowserState(),
   ]);
   if (cloudAuth) renderCloudAccountUi(cloudAuth);
+  if (!navigator.onLine) {
+    api.cloudSetOnline?.(false).catch(() => {});
+    renderBatches();
+    renderCards();
+  }
   if (presence) state.presenceByCard = presence;
   if (history) renderEditorHistory(history);
   syncWindowMaxIcon(isMax);

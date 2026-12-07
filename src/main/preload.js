@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('cardForge', {
   cloudUpdateDisplayName: (name) => ipcRenderer.invoke('cloud:updateDisplayName', name),
   cloudSetR2WorkerUrl: (url) => ipcRenderer.invoke('cloud:setR2WorkerUrl', url),
   cloudSyncNow: () => ipcRenderer.invoke('cloud:syncNow'),
+  cloudSetOnline: (isOnline) => ipcRenderer.invoke('cloud:setOnline', Boolean(isOnline)),
   cloudGetPresence: () => ipcRenderer.invoke('cloud:getPresence'),
   onCloudAuthChanged: (cb) => {
     const listener = (_evt, auth) => cb(auth);
