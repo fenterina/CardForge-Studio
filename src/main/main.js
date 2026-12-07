@@ -1269,23 +1269,36 @@ function registerIpc(updates) {
 
     // Cloud Space -> Cloud Space
     if (srcIsCloud && dstIsCloud) {
-      return cloudSync.moveBatchToSpace(batchId, targetSpaceId);
+      const srcBatch = cloudSync.batches.get(batchId);
+      const dstSpace = cloudSync.spaces.get(targetSpaceId);
+      return cloudSync.moveBatchToSpace(batchId, targetSpaceId, (current, total, stage) => {
+        mainWindow?.webContents.send('batches:syncProgress', {
+          label: `Moving "${srcBatch?.name || 'Batch'}"`,
+          destination: dstSpace?.name || 'Shared Space',
+          current,
+          total,
+          stage,
+        });
+      });
     }
 
     // Local Batch -> Shared Space (upload & publish live, then remove local copy only after verified)
     if (!srcIsCloud && dstIsCloud) {
       const localBatch = store.listBatches().find((b) => b.id === batchId);
       if (!localBatch) throw new Error('Batch not found.');
+      const dstSpace = cloudSync.spaces.get(targetSpaceId);
       const localCards = store.listCards({ batchId }).map((meta) => store.getCard(meta.id)).filter(Boolean);
       const published = await cloudSync.publishLocalBatchToSpace({
         localBatch,
         localCards,
         targetSpaceId,
-        onProgress: (current, total) => {
+        onProgress: (current, total, stage) => {
           mainWindow?.webContents.send('batches:syncProgress', {
             label: `Sharing "${localBatch.name}"`,
+            destination: dstSpace?.name || 'Shared Space',
             current,
             total,
+            stage,
           });
         },
       });
@@ -1295,10 +1308,19 @@ function registerIpc(updates) {
     }
 
     // Shared Batch -> Local Space (creates a safe local copy so teammates keep the shared batch intact)
-    const payload = await cloudSync.downloadBatchForLocalCopy(batchId);
+    const srcBatch = cloudSync.batches.get(batchId);
     const localSpaces = store.listSpaces();
     const targetLocal = localSpaces.find((s) => s.id === targetSpaceId);
     if (!targetLocal) throw new Error('Destination local space not found.');
+    const payload = await cloudSync.downloadBatchForLocalCopy(batchId, (current, total, stage) => {
+      mainWindow?.webContents.send('batches:syncProgress', {
+        label: `Copying "${srcBatch?.name || 'Batch'}"`,
+        destination: targetLocal.name,
+        current,
+        total,
+        stage,
+      });
+    });
     const imported = store.importBatchCopy({
       spaceId: targetSpaceId,
       name: payload.name,
@@ -1435,6 +1457,15 @@ function registerIpc(updates) {
           const uploaded = await cloudSync.uploadLocalCardsToBatch({
             localCards,
             targetBatchId,
+            onProgress: (current, total) => {
+              mainWindow?.webContents.send('batches:syncProgress', {
+                label: `Transferring to "${batchName}"`,
+                destination: 'Shared Space',
+                current,
+                total,
+                stage: current >= total ? 'Finalizing sync…' : 'Uploading cards…',
+              });
+            },
           });
           // Remove local copies ONLY after cloud upload succeeds
           const movedLocalIds = localCards.map((c) => c.id);

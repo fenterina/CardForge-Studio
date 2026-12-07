@@ -2029,6 +2029,109 @@ dialog.action-dialog::backdrop {
   background: rgba(0, 0, 0, 0.30);
 }
 
+/* ---- Centered Transfer Progress Overlay ---- */
+.sync-progress-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  background: rgba(0, 0, 0, 0.34);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.sync-progress-card {
+  width: 100%;
+  max-width: 390px;
+  background: #17171a;
+  border: 1px solid #2e2e36;
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sync-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sync-progress-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sync-progress-spinner {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid #30303a;
+  border-top-color: #ffffff;
+  animation: spin 750ms linear infinite;
+}
+
+.sync-progress-header h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sync-progress-pct {
+  font-size: 14px;
+  font-weight: 600;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.sync-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: #26262d;
+  overflow: hidden;
+}
+
+.sync-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: #ffffff;
+  transition: width 180ms ease;
+}
+
+.sync-progress-fill.is-indeterminate {
+  width: 38%;
+  animation: syncIndeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes syncIndeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(300%); }
+}
+
+.sync-progress-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: #a1a1aa;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .action-dialog-header {
   display: flex;
   align-items: center;

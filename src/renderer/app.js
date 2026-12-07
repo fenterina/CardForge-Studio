@@ -242,6 +242,57 @@ function closeModal(id) {
   syncNativeViews();
 }
 
+// ---- Centered Transfer Progress Overlay ----
+const syncProgressOverlayEl = document.getElementById('sync-progress-overlay');
+const syncProgressTitleEl = document.getElementById('sync-progress-title');
+const syncProgressPctEl = document.getElementById('sync-progress-pct');
+const syncProgressBarEl = document.getElementById('sync-progress-bar');
+const syncProgressFillEl = document.getElementById('sync-progress-fill');
+const syncProgressSubEl = document.getElementById('sync-progress-sub');
+let syncProgressOpen = false;
+
+function showSyncProgress({ title = 'Syncing…', destination = '', current = 0, total = 0, stage = '' } = {}) {
+  if (!syncProgressOverlayEl) return;
+  if (!syncProgressOpen) {
+    syncProgressOpen = true;
+    syncProgressOverlayEl.hidden = false;
+    state.modalOpenCount += 1;
+    syncNativeViews();
+  }
+  syncProgressTitleEl.textContent = title;
+  const hasTotal = Number.isFinite(total) && total > 0;
+  const safeCurrent = hasTotal ? Math.min(total, Math.max(0, Number(current) || 0)) : 0;
+  if (hasTotal) {
+    const pct = Math.min(100, Math.max(0, Math.round((safeCurrent / total) * 100)));
+    syncProgressPctEl.textContent = `${pct}%`;
+    syncProgressBarEl?.setAttribute('aria-valuenow', String(pct));
+    syncProgressFillEl.classList.remove('is-indeterminate');
+    syncProgressFillEl.style.width = `${pct}%`;
+    if (stage && safeCurrent >= total) {
+      syncProgressSubEl.textContent = destination ? `${stage} (${destination})` : stage;
+    } else {
+      const prefix = stage ? `${stage.replace(/…$/, '')} · ` : '';
+      const destSuffix = destination ? ` → ${destination}` : '';
+      syncProgressSubEl.textContent = `${prefix}${safeCurrent} of ${total} card${total === 1 ? '' : 's'}${destSuffix}`;
+    }
+  } else {
+    syncProgressPctEl.textContent = '…';
+    syncProgressBarEl?.setAttribute('aria-valuenow', '0');
+    syncProgressFillEl.style.width = '';
+    syncProgressFillEl.classList.add('is-indeterminate');
+    const base = stage || 'Preparing cards…';
+    syncProgressSubEl.textContent = destination ? `${base} (${destination})` : base;
+  }
+}
+
+function hideSyncProgress() {
+  if (!syncProgressOpen || !syncProgressOverlayEl) return;
+  syncProgressOpen = false;
+  syncProgressOverlayEl.hidden = true;
+  state.modalOpenCount = Math.max(0, state.modalOpenCount - 1);
+  syncNativeViews();
+}
+
 // ---- Unified Antigravity Action & Confirm Dialog ----
 const actionDialogEl = document.getElementById('action-dialog');
 const actionDialogTitleEl = document.getElementById('action-dialog-title');
@@ -1277,8 +1328,14 @@ async function moveToBatch(ids, targetBatchId, sourceBatchId) {
   state.selectionBusy = true;
   state.selectionProgress = transferringToCloud ? 'Transferring to Shared Space…' : 'Moving cards…';
   renderSelection();
-  if (transferringToCloud && !state.selectionMode) {
-    showToast(`Transferring ${ids.length === 1 ? 'card' : `${ids.length} cards`} to ${targetBatch.name}…`, 5000);
+  if (transferringToCloud) {
+    showSyncProgress({
+      title: `Transferring to "${targetBatch.name}"`,
+      destination: 'Shared Space',
+      current: 0,
+      total: ids.length,
+      stage: 'Uploading cards…',
+    });
   }
   try {
     const { count, batchName, copiedToLocal, shared } = await api.moveCards(ids, targetBatchId, sourceBatchId);
@@ -1299,6 +1356,7 @@ async function moveToBatch(ids, targetBatchId, sourceBatchId) {
     state.selectionBusy = false;
     state.selectionProgress = '';
     await refreshData();
+    hideSyncProgress();
   }
 }
 
@@ -1424,8 +1482,20 @@ async function moveBatchIntoSpace(batchId, targetSpaceId) {
   const batch = state.batches.find((b) => b.id === batchId);
   const targetSpace = state.spaces.find((s) => s.id === targetSpaceId);
   if (!batch || !targetSpace) return;
-  if (batch.kind !== 'cloud' && targetSpace.kind === 'cloud') {
-    showToast(`Sharing "${batch.name}" to ${targetSpace.name}…`, 8000);
+  const involvesCloud = batch.kind === 'cloud' || targetSpace.kind === 'cloud';
+  if (involvesCloud) {
+    const verb = batch.kind !== 'cloud' && targetSpace.kind === 'cloud'
+      ? 'Sharing'
+      : batch.kind === 'cloud' && targetSpace.kind !== 'cloud'
+        ? 'Copying'
+        : 'Moving';
+    showSyncProgress({
+      title: `${verb} "${batch.name}"`,
+      destination: targetSpace.name,
+      current: 0,
+      total: Number(batch.cardCount) || 0,
+      stage: verb === 'Copying' ? 'Downloading cards…' : 'Uploading cards…',
+    });
   }
   try {
     const res = await api.moveBatchToSpace(batchId, targetSpaceId);
@@ -1445,6 +1515,8 @@ async function moveBatchIntoSpace(batchId, targetSpaceId) {
     await refreshData();
   } catch (err) {
     showToast(err.message || 'Could not move batch to space', 6000);
+  } finally {
+    hideSyncProgress();
   }
 }
 
@@ -2706,8 +2778,14 @@ api.onCloudPresenceChanged((presence) => {
   if (state.view === 'library') renderCards();
 });
 
-api.onBatchSyncProgress(({ label, current, total }) => {
-  if (total > 0) showToast(`${label} (${current}/${total})…`, 4000);
+api.onBatchSyncProgress(({ label, destination, current, total, stage }) => {
+  showSyncProgress({
+    title: label || 'Syncing…',
+    destination: destination || '',
+    current,
+    total,
+    stage: stage || '',
+  });
 });
 
 // Custom window controls

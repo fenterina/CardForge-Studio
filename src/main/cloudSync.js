@@ -1409,7 +1409,7 @@ class CloudSyncService {
     return { deleted: batchId };
   }
 
-  async moveBatchToSpace(batchId, targetSpaceId) {
+  async moveBatchToSpace(batchId, targetSpaceId, onProgress = () => {}) {
     const batch = this.batches.get(batchId);
     if (!batch) throw new Error('Batch not found.');
     const target = this.spaces.get(targetSpaceId);
@@ -1422,6 +1422,9 @@ class CloudSyncService {
     }
     // Re-upload/copy media keys under the new space prefix so target space members can read them via RLS
     const batchCards = [...this.cards.values()].filter((c) => c.batchId === batchId);
+    const total = batchCards.length;
+    let completed = 0;
+    onProgress(0, total, 'Moving cards…');
     for (const card of batchCards) {
       const updates = {};
       if (card.artKey) {
@@ -1448,8 +1451,11 @@ class CloudSyncService {
       if (Object.keys(updates).length) {
         await this.supabase.from('cards').update(updates).eq('id', card.id);
       }
+      completed += 1;
+      onProgress(completed, total, 'Moving cards…');
     }
 
+    onProgress(total, total, 'Finalizing sync…');
     const now = new Date().toISOString();
     const { error } = await this.supabase
       .from('batches')
@@ -1486,6 +1492,7 @@ class CloudSyncService {
 
     const total = localCards.length;
     let completed = 0;
+    onProgress(0, total, 'Uploading cards…');
 
     // Upload cards in parallel chunks of 4 for blazing-fast sync
     const preparedRows = [];
@@ -1524,7 +1531,7 @@ class CloudSyncService {
           }
 
           completed += 1;
-          onProgress(completed, total);
+          onProgress(completed, total, 'Uploading cards…');
 
           return {
             id: cloudCardId,
@@ -1555,6 +1562,7 @@ class CloudSyncService {
     }
 
     if (preparedRows.length) {
+      onProgress(total, total, 'Finalizing sync…');
       const { error: cardsErr } = await this.supabase.from('cards').insert(preparedRows);
       if (cardsErr) {
         // Roll back empty batch on failure so local data stays untouched
@@ -1563,6 +1571,7 @@ class CloudSyncService {
       }
     }
 
+    onProgress(total, total, 'Refreshing Shared Space…');
     await this.refreshAll();
     this.emitLibraryChanged();
     return {
@@ -1587,6 +1596,7 @@ class CloudSyncService {
     const now = new Date().toISOString();
     const total = localCards.length;
     let completed = 0;
+    onProgress(0, total, 'Uploading cards…');
     const preparedRows = [];
     const concurrency = 4;
 
@@ -1716,7 +1726,7 @@ class CloudSyncService {
 
   // ---- Copy Shared Batch → Local Space ----
 
-  async downloadBatchForLocalCopy(batchId) {
+  async downloadBatchForLocalCopy(batchId, onProgress = () => {}) {
     const batch = this.batches.get(batchId);
     if (!batch) throw new Error('Shared batch not found.');
     const timeOf = (val) => {
@@ -1726,6 +1736,9 @@ class CloudSyncService {
     const batchCards = [...this.cards.values()]
       .filter((c) => c.batchId === batchId)
       .sort((a, b) => timeOf(b.createdAt || b.updatedAt) - timeOf(a.createdAt || a.updatedAt));
+    const total = batchCards.length;
+    let completed = 0;
+    onProgress(0, total, 'Downloading cards…');
     const items = [];
     for (const card of batchCards) {
       let artPath = null;
@@ -1763,7 +1776,10 @@ class CloudSyncService {
         thumbDataUrl,
         cardData: card.cardData,
       });
+      completed += 1;
+      onProgress(completed, total, 'Downloading cards…');
     }
+    onProgress(total, total, 'Saving local copy…');
     return { name: batch.name, description: batch.description, cards: items };
   }
 

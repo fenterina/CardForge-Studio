@@ -876,6 +876,23 @@
     </button>
   </div>
 
+  <!-- Centered Batch / Card Transfer Progress Overlay -->
+  <div id="sync-progress-overlay" class="sync-progress-overlay" role="dialog" aria-modal="true" aria-labelledby="sync-progress-title" aria-live="polite" hidden>
+    <div class="sync-progress-card">
+      <div class="sync-progress-header">
+        <div class="sync-progress-title-wrap">
+          <span class="sync-progress-spinner" aria-hidden="true"></span>
+          <h2 id="sync-progress-title">Sharing batch…</h2>
+        </div>
+        <span id="sync-progress-pct" class="sync-progress-pct">0%</span>
+      </div>
+      <div class="sync-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="sync-progress-bar">
+        <div id="sync-progress-fill" class="sync-progress-fill"></div>
+      </div>
+      <p id="sync-progress-sub" class="sync-progress-sub">Preparing cards…</p>
+    </div>
+  </div>
+
   <!-- Unified Antigravity Action & Confirm Dialog -->
   <dialog id="action-dialog" class="modal-dialog action-dialog" aria-labelledby="action-dialog-title">
     <div class="action-dialog-header">
