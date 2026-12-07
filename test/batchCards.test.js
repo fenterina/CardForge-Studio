@@ -144,4 +144,12 @@ test('deleting a batch deletes its cards and unreferenced art/thumb files from d
   assert.equal(fs.existsSync(store.thumbFilePath(sharedCard.id)), false);
   // Art file still referenced by keptCopy in Keep Batch stays intact
   assert.equal(fs.existsSync(store.artFilePath(sharedCard.artFile)), true);
+
+  // Deleting the remaining batches leaves 0 batches cleanly without recreating a Default Batch
+  for (const batch of store.listBatches()) {
+    store.deleteBatch(batch.id);
+  }
+  assert.equal(store.listBatches().length, 0);
+  assert.equal(store.listCards({}).length, 0);
+  assert.equal(fs.existsSync(store.artFilePath(sharedCard.artFile)), false);
 });

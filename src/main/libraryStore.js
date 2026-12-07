@@ -369,11 +369,6 @@ class LibraryStore {
       const removedCards = idx.cards.filter((c) => c.batchId === id);
       const removedIds = removedCards.map((c) => c.id);
       idx.cards = idx.cards.filter((c) => c.batchId !== id);
-      if (idx.batches.length === 0) {
-        const now = new Date().toISOString();
-        const spaces = this.resolveLocalSpaces(idx);
-        idx.batches.push(makeBatch('Default Batch', 'General custom card orders', now, spaces[0].id));
-      }
       this.writeIndex(idx);
       this.cleanupDeletedCardFiles(removedCards, idx.cards);
       return { deleted: id, removedCards: removedIds.length, removedCardIds: removedIds };

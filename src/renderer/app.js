@@ -679,15 +679,13 @@ function openBatchMenu(batchId, anchorRect) {
   const batch = state.batches.find((x) => x.id === batchId);
   const isCloud = batch?.kind === 'cloud';
   const canEdit = !isCloud || batch?.role !== 'viewer';
-  const localCount = state.batches.filter((x) => x.kind !== 'cloud').length;
-  const canDelete = isCloud ? canEdit : localCount > 1;
   const renameItem = els.batchMenu.querySelector('[data-batch-menu-action="rename"]');
   if (renameItem) renameItem.hidden = !canEdit;
   const delItem = els.batchMenu.querySelector('[data-batch-menu-action="delete"]');
   if (delItem) {
     delItem.hidden = isCloud && !canEdit;
-    delItem.disabled = !canDelete;
-    delItem.title = canDelete ? '' : 'Cannot delete the only remaining local batch';
+    delItem.disabled = !canEdit;
+    delItem.title = '';
   }
 
   const row = els.batchList.querySelector(`[data-batch-row="${CSS.escape(batchId)}"]`);
@@ -1236,11 +1234,6 @@ els.batchMenu.addEventListener('click', async (e) => {
 
   if (action === 'delete') {
     const isCloud = b.kind === 'cloud';
-    const localBatches = state.batches.filter((x) => x.kind !== 'cloud');
-    if (!isCloud && localBatches.length <= 1 && b.cardCount === 0) {
-      showToast('Cannot delete the only remaining empty batch');
-      return;
-    }
     let msg;
     if (isCloud) {
       msg = b.cardCount > 0
