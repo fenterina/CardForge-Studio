@@ -752,16 +752,24 @@ function renderSelection() {
   els.downloadFormat.disabled = els.downloadSelected.disabled = busy || !downloadable;
   els.downloadSelected.title = count && !downloadable ? 'Choose a print type on a selected card to download it' : 'Download images';
   for (const tile of els.cardsGrid.children) {
+    const isSelected = state.selectedCards.has(tile.dataset.cardId);
+    tile.classList.toggle('is-selected', selecting && isSelected);
     const checkbox = tile.querySelector('.card-checkbox');
-    checkbox.checked = state.selectedCards.has(tile.dataset.cardId);
-    checkbox.disabled = busy;
+    if (checkbox) {
+      checkbox.checked = isSelected;
+      checkbox.disabled = busy;
+    }
     const printBadge = tile.querySelector('.print-badge');
-    printBadge.disabled = busy;
+    if (printBadge) printBadge.disabled = busy;
     const download = tile.querySelector('[data-action="download"]');
-    download.disabled = busy || !printBadge.dataset.type;
-    download.title = printBadge.dataset.type ? 'Download PNG' : 'Choose a print type to download PNG';
-    tile.querySelector('.card-thumb-btn').inert = selecting;
-    tile.querySelector('.card-meta').inert = selecting;
+    if (download && printBadge) {
+      download.disabled = busy || !printBadge.dataset.type;
+      download.title = printBadge.dataset.type ? 'Download PNG' : 'Choose a print type to download PNG';
+    }
+    const thumbBtn = tile.querySelector('.card-thumb-btn');
+    if (thumbBtn) thumbBtn.inert = selecting;
+    const cardMeta = tile.querySelector('.card-meta');
+    if (cardMeta) cardMeta.inert = selecting;
   }
 }
 
@@ -870,12 +878,13 @@ function renderCards() {
           </div>
         `;
 
+      const isSelected = state.selectedCards.has(card.id);
       return `
-        <article class="card-tile" draggable="${isViewer ? 'false' : 'true'}" data-card-id="${escapeHtml(card.id)}">
+        <article class="card-tile${state.selectionMode && isSelected ? ' is-selected' : ''}" draggable="${isViewer ? 'false' : 'true'}" data-card-id="${escapeHtml(card.id)}">
           ${presenceHtml}
           ${printPicker(card)}
           <label class="card-pick">
-            <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${title}" />
+            <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${title}" ${isSelected ? 'checked' : ''} />
           </label>
           <button class="card-thumb-btn" data-action="open" data-card-id="${escapeHtml(card.id)}" title="Open in Card Editor">
             ${thumbHtml}
@@ -911,6 +920,7 @@ function renderCards() {
       `;
     })
     .join('');
+  renderSelection();
 }
 
 function batchOptions() {
@@ -2771,7 +2781,9 @@ window.addEventListener('online', () => {
 });
 
 api.onCloudPresenceChanged((presence) => {
-  state.presenceByCard = presence || {};
+  const next = presence || {};
+  if (JSON.stringify(state.presenceByCard) === JSON.stringify(next)) return;
+  state.presenceByCard = next;
   if (state.view === 'library') renderCards();
 });
 

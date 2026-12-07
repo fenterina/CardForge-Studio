@@ -1483,6 +1483,7 @@ textarea:focus-visible {
   transform: translateY(-1px) rotate(45deg);
 }
 
+.is-selecting .card-tile.is-selected,
 .is-selecting .card-tile:has(.card-checkbox:checked) {
   border-color: var(--accent-hover);
   box-shadow: 0 0 0 1px var(--accent-hover);
