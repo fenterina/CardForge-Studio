@@ -1237,8 +1237,8 @@ els.batchMenu.addEventListener('click', async (e) => {
   if (action === 'delete') {
     const isCloud = b.kind === 'cloud';
     const localBatches = state.batches.filter((x) => x.kind !== 'cloud');
-    if (!isCloud && localBatches.length <= 1) {
-      showToast('Cannot delete the only remaining local batch');
+    if (!isCloud && localBatches.length <= 1 && b.cardCount === 0) {
+      showToast('Cannot delete the only remaining empty batch');
       return;
     }
     let msg;
@@ -1247,9 +1247,8 @@ els.batchMenu.addEventListener('click', async (e) => {
         ? `Are you sure you want to permanently delete "${b.name}" and its ${b.cardCount} card(s) for everyone in this Shared Space? This action cannot be undone.`
         : `Are you sure you want to delete empty shared batch "${b.name}"?`;
     } else {
-      const fallback = localBatches.find((x) => x.id !== id);
       msg = b.cardCount > 0
-        ? `Delete "${b.name}"? Its ${b.cardCount} card(s) will be kept and moved to "${fallback?.name || 'another batch'}".`
+        ? `Are you sure you want to permanently delete "${b.name}" and all ${b.cardCount} card(s) inside it from your device? This frees local disk space and cannot be undone.`
         : `Are you sure you want to delete empty batch "${b.name}"?`;
     }
     const ok = await confirmAction({
@@ -1259,11 +1258,16 @@ els.batchMenu.addEventListener('click', async (e) => {
     });
     if (!ok) return;
     try {
-      await api.deleteBatch(id);
+      const res = await api.deleteBatch(id);
       if (state.selectedBatchId === id) {
         state.selectedBatchId = 'all';
       }
-      showToast(`Deleted batch "${b.name}"`);
+      const deletedCount = Number(res?.removedCards) || 0;
+      showToast(
+        deletedCount > 0
+          ? `Deleted "${b.name}" and ${deletedCount} card${deletedCount === 1 ? '' : 's'}`
+          : `Deleted batch "${b.name}"`
+      );
       await refreshData();
     } catch (err) {
       showToast(err.message || 'Could not delete batch');

@@ -99,3 +99,49 @@ test('duplicating a card preserves its thumbnail without altering the original',
   const listed = store.listCards({});
   assert.equal(listed.find((c) => c.id === copy.id).hasThumb, true);
 });
+
+test('deleting a batch deletes its cards and unreferenced art/thumb files from disk without moving them', (t) => {
+  const store = library(t);
+  const keepBatch = store.createBatch({ name: 'Keep Batch' });
+  const oldBatch = store.createBatch({ name: 'Old Batch' });
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+  const uniqueCard = store.createCard({
+    batchId: oldBatch.id,
+    title: 'Old Unique Card',
+    artDataUrl: png,
+    thumbDataUrl: png,
+  });
+  const sharedCard = store.createCard({
+    batchId: oldBatch.id,
+    title: 'Shared Art Card',
+    artDataUrl: png,
+    thumbDataUrl: png,
+  });
+  // Duplicate sharedCard and move the copy to Keep Batch so its artFile is still referenced
+  const keptCopy = store.duplicateCard(sharedCard.id);
+  store.moveCards([keptCopy.id], keepBatch.id);
+
+  assert.equal(fs.existsSync(store.cardFilePath(uniqueCard.id)), true);
+  assert.equal(fs.existsSync(store.thumbFilePath(uniqueCard.id)), true);
+  assert.equal(fs.existsSync(store.artFilePath(uniqueCard.artFile)), true);
+  assert.equal(fs.existsSync(store.artFilePath(sharedCard.artFile)), true);
+
+  const res = store.deleteBatch(oldBatch.id);
+  assert.equal(res.deleted, oldBatch.id);
+  assert.equal(res.removedCards, 2);
+
+  // Cards were deleted (not moved to Keep Batch or Default Batch)
+  assert.deepEqual(
+    store.listCards({}).map((c) => c.id),
+    [keptCopy.id],
+  );
+  // Card JSON, thumb, and unreferenced art files are removed from disk
+  assert.equal(fs.existsSync(store.cardFilePath(uniqueCard.id)), false);
+  assert.equal(fs.existsSync(store.thumbFilePath(uniqueCard.id)), false);
+  assert.equal(fs.existsSync(store.artFilePath(uniqueCard.artFile)), false);
+  assert.equal(fs.existsSync(store.cardFilePath(sharedCard.id)), false);
+  assert.equal(fs.existsSync(store.thumbFilePath(sharedCard.id)), false);
+  // Art file still referenced by keptCopy in Keep Batch stays intact
+  assert.equal(fs.existsSync(store.artFilePath(sharedCard.artFile)), true);
+});

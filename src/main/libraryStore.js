@@ -342,7 +342,22 @@ class LibraryStore {
     return batch;
   }
 
-  deleteBatch(id, { removeCards = false } = {}) {
+  cleanupDeletedCardFiles(removedCards, remainingCards) {
+    const referencedArt = new Set(remainingCards.map((c) => c.artFile).filter(Boolean));
+    const referencedThumbs = new Set(remainingCards.map((c) => c.thumbFile).filter(Boolean));
+    for (const card of removedCards) {
+      try { fs.rmSync(this.cardFilePath(card.id), { force: true }); } catch {}
+      try { fs.rmSync(this.thumbFilePath(card.id), { force: true }); } catch {}
+      if (card.thumbFile && !referencedThumbs.has(card.thumbFile)) {
+        try { fs.rmSync(path.join(this.thumbsDir, card.thumbFile), { force: true }); } catch {}
+      }
+      if (card.artFile && !referencedArt.has(card.artFile)) {
+        try { fs.rmSync(this.artFilePath(card.artFile), { force: true }); } catch {}
+      }
+    }
+  }
+
+  deleteBatch(id, { removeCards = true } = {}) {
     const idx = this.readIndex();
     const targetIdx = idx.batches.findIndex((b) => b.id === id);
     if (targetIdx === -1) throw new Error(`Batch not found: ${id}`);
@@ -351,7 +366,8 @@ class LibraryStore {
     }
     idx.batches.splice(targetIdx, 1);
     if (removeCards) {
-      const removedIds = idx.cards.filter((c) => c.batchId === id).map((c) => c.id);
+      const removedCards = idx.cards.filter((c) => c.batchId === id);
+      const removedIds = removedCards.map((c) => c.id);
       idx.cards = idx.cards.filter((c) => c.batchId !== id);
       if (idx.batches.length === 0) {
         const now = new Date().toISOString();
@@ -359,12 +375,8 @@ class LibraryStore {
         idx.batches.push(makeBatch('Default Batch', 'General custom card orders', now, spaces[0].id));
       }
       this.writeIndex(idx);
-      for (const cid of removedIds) {
-        for (const file of [this.cardFilePath(cid), this.thumbFilePath(cid)]) {
-          try { fs.rmSync(file, { force: true }); } catch {}
-        }
-      }
-      return { deleted: id, removedCards: removedIds.length };
+      this.cleanupDeletedCardFiles(removedCards, idx.cards);
+      return { deleted: id, removedCards: removedIds.length, removedCardIds: removedIds };
     }
     const fallbackId = idx.batches[0].id;
     for (const c of idx.cards) {
@@ -813,12 +825,7 @@ class LibraryStore {
     }
     idx.cards = idx.cards.filter((card) => !selected.has(card.id));
     this.writeIndex(idx);
-
-    for (const id of selected) {
-      for (const file of [this.cardFilePath(id), this.thumbFilePath(id)]) {
-        try { fs.rmSync(file, { force: true }); } catch {}
-      }
-    }
+    this.cleanupDeletedCardFiles(removed, idx.cards);
     return { count: selected.size };
   }
 

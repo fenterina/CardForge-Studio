@@ -1408,8 +1408,16 @@ function registerIpc(updates) {
     return store.updateBatch(id, patch);
   });
   ipcMain.handle('batches:delete', async (_e, id) => {
-    if (cloudSync?.hasBatch(id)) return cloudSync.deleteBatch(id);
-    return store.deleteBatch(id);
+    const res = cloudSync?.hasBatch(id)
+      ? await cloudSync.deleteBatch(id)
+      : store.deleteBatch(id, { removeCards: true });
+    if (activeCardId && Array.isArray(res?.removedCardIds) && res.removedCardIds.includes(activeCardId)) {
+      activeCardId = null;
+      activeCardRevision = null;
+      cloudSync?.setEditingCard(null);
+      mainWindow?.webContents.send('editor:cardChanged', { cardId: null });
+    }
+    return res;
   });
 
   // Cards (Local + Shared)

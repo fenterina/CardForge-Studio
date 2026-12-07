@@ -1395,6 +1395,22 @@ class CloudSyncService {
     return batch;
   }
 
+  cleanupCachedMedia(removedCards) {
+    const referencedKeys = new Set();
+    for (const c of this.cards.values()) {
+      if (c.artKey) referencedKeys.add(c.artKey);
+      if (c.thumbKey) referencedKeys.add(c.thumbKey);
+    }
+    for (const c of removedCards) {
+      for (const key of [c.artKey, c.thumbKey]) {
+        if (!key || referencedKeys.has(key)) continue;
+        try {
+          fs.rmSync(this.cacheFilePath(key), { force: true });
+        } catch {}
+      }
+    }
+  }
+
   async deleteBatch(batchId) {
     const batch = this.batches.get(batchId);
     if (!batch) throw new Error('Batch not found.');
@@ -1402,11 +1418,16 @@ class CloudSyncService {
     const { error } = await this.supabase.from('batches').delete().eq('id', batchId);
     if (error) throw new Error(error.message);
     this.batches.delete(batchId);
+    const removedCards = [];
     for (const [cid, c] of this.cards.entries()) {
-      if (c.batchId === batchId) this.cards.delete(cid);
+      if (c.batchId === batchId) {
+        removedCards.push(c);
+        this.cards.delete(cid);
+      }
     }
+    this.cleanupCachedMedia(removedCards);
     this.emitLibraryChanged();
-    return { deleted: batchId };
+    return { deleted: batchId, removedCards: removedCards.length, removedCardIds: removedCards.map((c) => c.id) };
   }
 
   async moveBatchToSpace(batchId, targetSpaceId, onProgress = () => {}) {
@@ -2148,7 +2169,13 @@ class CloudSyncService {
     }
     const { error } = await this.supabase.from('cards').delete().in('id', cloudIds);
     if (error) throw new Error(error.message);
-    for (const id of cloudIds) this.cards.delete(id);
+    const removedCards = [];
+    for (const id of cloudIds) {
+      const c = this.cards.get(id);
+      if (c) removedCards.push(c);
+      this.cards.delete(id);
+    }
+    this.cleanupCachedMedia(removedCards);
     this.emitLibraryChanged();
     return { count: cloudIds.length };
   }
