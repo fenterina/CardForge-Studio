@@ -1271,6 +1271,8 @@ function registerIpc(updates) {
   ipcMain.handle('cloud:getAuthState', () => cloudSync.getAuthState());
   ipcMain.handle('cloud:signIn', (_e, creds) => cloudSync.signIn(creds));
   ipcMain.handle('cloud:signUp', (_e, creds) => cloudSync.signUp(creds));
+  ipcMain.handle('cloud:verifySignupCode', (_e, payload) => cloudSync.verifySignupCode(payload));
+  ipcMain.handle('cloud:resendSignupCode', (_e, payload) => cloudSync.resendSignupCode(payload));
   ipcMain.handle('cloud:signOut', () => cloudSync.signOut());
   ipcMain.handle('cloud:updateDisplayName', (_e, name) => cloudSync.updateDisplayName(name));
   ipcMain.handle('cloud:setR2WorkerUrl', (_e, url) => cloudSync.setR2WorkerUrl(url));

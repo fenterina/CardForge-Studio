@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('cardForge', {
   cloudGetAuthState: () => ipcRenderer.invoke('cloud:getAuthState'),
   cloudSignIn: (creds) => ipcRenderer.invoke('cloud:signIn', creds),
   cloudSignUp: (creds) => ipcRenderer.invoke('cloud:signUp', creds),
+  cloudVerifySignupCode: (payload) => ipcRenderer.invoke('cloud:verifySignupCode', payload),
+  cloudResendSignupCode: (payload) => ipcRenderer.invoke('cloud:resendSignupCode', payload),
   cloudSignOut: () => ipcRenderer.invoke('cloud:signOut'),
   cloudUpdateDisplayName: (name) => ipcRenderer.invoke('cloud:updateDisplayName', name),
   cloudSetR2WorkerUrl: (url) => ipcRenderer.invoke('cloud:setR2WorkerUrl', url),

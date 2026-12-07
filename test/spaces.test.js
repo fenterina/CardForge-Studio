@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { LibraryStore, DEFAULT_LOCAL_SPACE_ID } = require('../src/main/libraryStore');
-const { normalizeR2Url } = require('../src/main/cloudSync');
+const { CloudSyncService, normalizeR2Url } = require('../src/main/cloudSync');
 
 function tempStore(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-spaces-'));
@@ -94,4 +94,67 @@ test('normalizeR2Url validates Cloudflare R2 Worker URLs cleanly', () => {
   assert.equal(normalizeR2Url(''), '');
   assert.equal(normalizeR2Url('https://cardforge-media.example.workers.dev///'), 'https://cardforge-media.example.workers.dev');
   assert.throws(() => normalizeR2Url('ftp://invalid'));
+});
+
+test('signUp detects duplicate email via empty identities array and explicit errors', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-auth-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const mgr = new CloudSyncService({ rootDir: dir });
+
+  // Case 1: Supabase anti-enumeration response (identities: [])
+  mgr.supabase = {
+    auth: {
+      signUp: async () => ({
+        data: { user: { id: 'u1', email: 'taken@example.com', identities: [] }, session: null },
+        error: null,
+      }),
+    },
+  };
+  const dup1 = await mgr.signUp({ email: 'taken@example.com', password: 'password123', displayName: 'Francis' });
+  assert.equal(dup1.ok, false);
+  assert.equal(dup1.code, 'EMAIL_IN_USE');
+  assert.match(dup1.error, /already exists/i);
+
+  // Case 2: Explicit "User already registered" error
+  mgr.supabase.auth.signUp = async () => ({
+    data: { user: null, session: null },
+    error: { message: 'User already registered', code: 'user_already_exists' },
+  });
+  const dup2 = await mgr.signUp({ email: 'taken@example.com', password: 'password123', displayName: 'Francis' });
+  assert.equal(dup2.ok, false);
+  assert.equal(dup2.code, 'EMAIL_IN_USE');
+
+  // Case 3: Brand new user requiring OTP code confirmation
+  mgr.supabase.auth.signUp = async () => ({
+    data: { user: { id: 'u2', email: 'new@example.com', identities: [{ provider: 'email' }] }, session: null },
+    error: null,
+  });
+  const fresh = await mgr.signUp({ email: 'New@Example.com', password: 'password123', displayName: 'Francis' });
+  assert.equal(fresh.ok, true);
+  assert.equal(fresh.needsConfirmation, true);
+  assert.equal(fresh.email, 'new@example.com');
+});
+
+test('verifySignupCode validates format and verifies OTP token cleanly', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-otp-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const mgr = new CloudSyncService({ rootDir: dir });
+
+  const shortRes = await mgr.verifySignupCode({ email: 'new@example.com', token: '123' });
+  assert.equal(shortRes.ok, false);
+  assert.equal(shortRes.code, 'VALIDATION');
+
+  let receivedArgs = null;
+  mgr.supabase = {
+    auth: {
+      verifyOtp: async (args) => {
+        receivedArgs = args;
+        return { data: { session: null, user: { id: 'u2', email: 'new@example.com' } }, error: null };
+      },
+    },
+  };
+  const okRes = await mgr.verifySignupCode({ email: 'New@Example.com', token: '123 456', displayName: 'Francis' });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.accountCreated, true);
+  assert.deepEqual(receivedArgs, { email: 'new@example.com', token: '123456', type: 'signup' });
 });

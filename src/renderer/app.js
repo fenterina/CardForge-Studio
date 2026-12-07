@@ -1505,8 +1505,6 @@ function renderCloudAccountUi(auth) {
   if (signedInView) signedInView.hidden = !signedIn;
   if (signedIn) {
     document.getElementById('account-profile-email').textContent = state.cloudAuth.user?.email || '';
-    document.getElementById('account-sync-status').textContent =
-      `${online ? 'Realtime sync active' : 'Connecting…'} · Media: ${state.cloudAuth.mediaProvider || 'Supabase Storage'}`;
     const nameInput = document.getElementById('profile-display-name');
     if (nameInput && document.activeElement !== nameInput) {
       nameInput.value = state.cloudAuth.user?.displayName || '';
@@ -1518,20 +1516,83 @@ function renderCloudAccountUi(auth) {
   }
 }
 
+function clearAuthMessages() {
+  const errEl = document.getElementById('auth-error');
+  const infoEl = document.getElementById('auth-info');
+  const actionsEl = document.getElementById('auth-error-actions');
+  const switchBtn = document.getElementById('btn-auth-switch-signin');
+  const verifyBtn = document.getElementById('btn-auth-goto-verify');
+  if (errEl) errEl.hidden = true;
+  if (infoEl) infoEl.hidden = true;
+  if (actionsEl) actionsEl.hidden = true;
+  if (switchBtn) switchBtn.hidden = true;
+  if (verifyBtn) verifyBtn.hidden = true;
+}
+
 function setAuthMode(mode) {
   state.authMode = mode === 'signup' ? 'signup' : 'signin';
   document.getElementById('auth-tab-signin').classList.toggle('is-active', state.authMode === 'signin');
   document.getElementById('auth-tab-signup').classList.toggle('is-active', state.authMode === 'signup');
   document.getElementById('auth-name-field').hidden = state.authMode !== 'signup';
   document.getElementById('btn-auth-submit').textContent = state.authMode === 'signup' ? 'Create Account' : 'Sign In';
-  document.getElementById('auth-error').hidden = true;
-  document.getElementById('auth-info').hidden = true;
+  clearAuthMessages();
 }
 
 function openAccountModal(mode = 'signin') {
   renderCloudAccountUi(state.cloudAuth);
   setAuthMode(mode);
   openModal('modal-account');
+}
+
+let verifyResendTimer = null;
+
+function startVerifyResendCooldown(seconds = 30) {
+  const btn = document.getElementById('btn-resend-verify-code');
+  if (!btn) return;
+  if (verifyResendTimer) {
+    clearInterval(verifyResendTimer);
+    verifyResendTimer = null;
+  }
+  let remaining = seconds;
+  btn.disabled = true;
+  btn.textContent = `Resend in ${remaining}s`;
+  verifyResendTimer = setInterval(() => {
+    remaining -= 1;
+    if (remaining <= 0) {
+      clearInterval(verifyResendTimer);
+      verifyResendTimer = null;
+      btn.disabled = false;
+      btn.textContent = 'Resend code';
+    } else {
+      btn.textContent = `Resend in ${remaining}s`;
+    }
+  }, 1000);
+}
+
+function openVerifyEmailModal({ email, displayName = '' }) {
+  state.pendingVerification = { email: String(email || '').trim().toLowerCase(), displayName: String(displayName || '').trim() };
+  closeModal('modal-account');
+  const targetEl = document.getElementById('verify-email-target');
+  const inputEl = document.getElementById('verify-code-input');
+  const errEl = document.getElementById('verify-email-error');
+  const infoEl = document.getElementById('verify-email-info');
+  if (targetEl) targetEl.textContent = state.pendingVerification.email;
+  if (inputEl) inputEl.value = '';
+  if (errEl) errEl.hidden = true;
+  if (infoEl) infoEl.hidden = true;
+  openModal('modal-verify-email');
+  startVerifyResendCooldown(30);
+  setTimeout(() => inputEl?.focus(), 40);
+}
+
+function openAccountCreatedModal({ displayName = '', email = '' }) {
+  closeModal('modal-account');
+  closeModal('modal-verify-email');
+  const nameEl = document.getElementById('created-account-name');
+  const emailEl = document.getElementById('created-account-email');
+  if (nameEl) nameEl.textContent = displayName || (email ? email.split('@')[0] : 'Member');
+  if (emailEl) emailEl.textContent = email || '';
+  openModal('modal-account-created');
 }
 
 async function openShareSpaceModal(spaceId) {
@@ -1612,14 +1673,21 @@ for (const tab of document.querySelectorAll('[data-auth-mode]')) {
   tab.addEventListener('click', () => setAuthMode(tab.dataset.authMode));
 }
 
+function cleanIpcError(err, fallback = 'Something went wrong.') {
+  const raw = String(err?.message || err || '').trim();
+  if (!raw) return fallback;
+  return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '') || fallback;
+}
+
 els.formAuth?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const fd = new FormData(els.formAuth);
   const errEl = document.getElementById('auth-error');
-  const infoEl = document.getElementById('auth-info');
+  const actionsEl = document.getElementById('auth-error-actions');
+  const switchBtn = document.getElementById('btn-auth-switch-signin');
+  const verifyBtn = document.getElementById('btn-auth-goto-verify');
   const submitBtn = document.getElementById('btn-auth-submit');
-  errEl.hidden = true;
-  infoEl.hidden = true;
+  clearAuthMessages();
   submitBtn.disabled = true;
   try {
     const payload = {
@@ -1630,22 +1698,154 @@ els.formAuth?.addEventListener('submit', async (e) => {
     const res = state.authMode === 'signup'
       ? await api.cloudSignUp(payload)
       : await api.cloudSignIn(payload);
-    if (res?.needsConfirmation) {
-      infoEl.textContent = res.message;
-      infoEl.hidden = false;
+
+    if (res && res.ok === false) {
+      errEl.textContent = res.error || 'Authentication failed.';
+      errEl.hidden = false;
+      if (res.code === 'EMAIL_IN_USE') {
+        if (switchBtn) switchBtn.hidden = false;
+        if (actionsEl) actionsEl.hidden = false;
+      } else if (res.code === 'EMAIL_NOT_CONFIRMED') {
+        state.pendingVerification = { email: res.email || payload.email, displayName: payload.displayName };
+        if (verifyBtn) verifyBtn.hidden = false;
+        if (actionsEl) actionsEl.hidden = false;
+      }
       return;
     }
+
+    if (res?.needsConfirmation) {
+      openVerifyEmailModal({
+        email: res.email || payload.email,
+        displayName: res.displayName || payload.displayName,
+      });
+      return;
+    }
+
     renderCloudAccountUi(res.auth);
     els.formAuth.reset();
-    closeModal('modal-account');
-    showToast(`Signed in as ${res.auth?.user?.displayName || payload.email}`);
     await refreshData();
+    if (res?.accountCreated) {
+      openAccountCreatedModal({
+        displayName: res.auth?.user?.displayName || res.displayName || payload.displayName,
+        email: res.auth?.user?.email || res.email || payload.email,
+      });
+    } else {
+      closeModal('modal-account');
+      showToast(`Signed in as ${res.auth?.user?.displayName || payload.email}`);
+    }
   } catch (err) {
-    errEl.textContent = err.message || 'Authentication failed';
+    errEl.textContent = cleanIpcError(err, 'Authentication failed.');
     errEl.hidden = false;
   } finally {
     submitBtn.disabled = false;
   }
+});
+
+document.getElementById('btn-auth-switch-signin')?.addEventListener('click', () => {
+  const emailVal = els.formAuth?.elements.email?.value || '';
+  setAuthMode('signin');
+  if (els.formAuth?.elements.email) els.formAuth.elements.email.value = emailVal;
+  els.formAuth?.elements.password?.focus();
+});
+
+document.getElementById('btn-auth-goto-verify')?.addEventListener('click', async () => {
+  const email = state.pendingVerification?.email || els.formAuth?.elements.email?.value?.trim() || '';
+  if (!email) return;
+  openVerifyEmailModal({ email, displayName: state.pendingVerification?.displayName || '' });
+  try {
+    const res = await api.cloudResendSignupCode({ email });
+    const infoEl = document.getElementById('verify-email-info');
+    if (res?.ok && infoEl) {
+      infoEl.textContent = 'A fresh verification code was sent to your email.';
+      infoEl.hidden = false;
+    }
+  } catch {}
+});
+
+document.getElementById('verify-code-input')?.addEventListener('input', (e) => {
+  const cleaned = String(e.target.value || '').replace(/[^0-9]/g, '').slice(0, 10);
+  if (e.target.value !== cleaned) e.target.value = cleaned;
+});
+
+document.getElementById('form-verify-email')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const inputEl = document.getElementById('verify-code-input');
+  const errEl = document.getElementById('verify-email-error');
+  const infoEl = document.getElementById('verify-email-info');
+  const submitBtn = document.getElementById('btn-verify-code-submit');
+  if (errEl) errEl.hidden = true;
+  if (infoEl) infoEl.hidden = true;
+  const email = state.pendingVerification?.email || '';
+  const displayName = state.pendingVerification?.displayName || '';
+  const token = String(inputEl?.value || '').trim();
+  submitBtn.disabled = true;
+  submitBtn.textContent = 'Verifying…';
+  try {
+    const res = await api.cloudVerifySignupCode({ email, token, displayName });
+    if (!res?.ok) {
+      if (errEl) {
+        errEl.textContent = res?.error || 'Invalid or expired verification code.';
+        errEl.hidden = false;
+      }
+      return;
+    }
+    if (res.auth) renderCloudAccountUi(res.auth);
+    els.formAuth?.reset();
+    await refreshData();
+    openAccountCreatedModal({
+      displayName: res.auth?.user?.displayName || res.displayName || displayName,
+      email: res.auth?.user?.email || res.email || email,
+    });
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = cleanIpcError(err, 'Verification failed.');
+      errEl.hidden = false;
+    }
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'Verify Account';
+  }
+});
+
+document.getElementById('btn-resend-verify-code')?.addEventListener('click', async () => {
+  const email = state.pendingVerification?.email || '';
+  const errEl = document.getElementById('verify-email-error');
+  const infoEl = document.getElementById('verify-email-info');
+  if (!email) return;
+  if (errEl) errEl.hidden = true;
+  if (infoEl) infoEl.hidden = true;
+  try {
+    const res = await api.cloudResendSignupCode({ email });
+    if (!res?.ok) {
+      if (errEl) {
+        errEl.textContent = res?.error || 'Could not resend verification code.';
+        errEl.hidden = false;
+      }
+      return;
+    }
+    startVerifyResendCooldown(30);
+    if (infoEl) {
+      infoEl.textContent = 'A new verification code has been sent to your email.';
+      infoEl.hidden = false;
+    }
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = cleanIpcError(err, 'Could not resend verification code.');
+      errEl.hidden = false;
+    }
+  }
+});
+
+document.getElementById('btn-verify-back')?.addEventListener('click', () => {
+  closeModal('modal-verify-email');
+  openAccountModal('signup');
+  if (state.pendingVerification?.email && els.formAuth?.elements.email) {
+    els.formAuth.elements.email.value = state.pendingVerification.email;
+  }
+});
+
+document.getElementById('btn-account-created-done')?.addEventListener('click', () => {
+  closeModal('modal-account-created');
 });
 
 els.formProfile?.addEventListener('submit', async (e) => {

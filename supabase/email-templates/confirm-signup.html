@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Welcome to CardForge Studio</title>
+  <title>Verify your CardForge Studio account</title>
 </head>
 <body style="margin:0;padding:0;background-color:#0a0a0b;color:#ececef;font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#0a0a0b;padding:36px 16px;">
@@ -11,7 +11,7 @@
       <td align="center">
         <!-- Main Container -->
         <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background-color:#141416;border:1px solid #2b2b32;border-radius:16px;overflow:hidden;">
-          <!-- Hero Section (mirrors centered logo + bold headline + subcopy + pill CTA) -->
+          <!-- Hero Section (centered logo + bold headline + intro copy + monochrome code box) -->
           <tr>
             <td align="center" style="padding:44px 36px 32px 36px;">
               <!-- Monochrome CardForge Studio Icon -->
@@ -29,24 +29,27 @@
               </h1>
 
               <!-- Intro Copy -->
-              <p style="margin:0 auto 28px auto;max-width:440px;font-size:15px;line-height:1.6;color:#a1a1aa;">
-                Confirm your email address to activate Shared Spaces, drag-and-drop batch sharing, and instant live sync across your team’s devices.
+              <p style="margin:0 auto 26px auto;max-width:440px;font-size:15px;line-height:1.6;color:#a1a1aa;">
+                Enter this verification code in CardForge Studio to confirm your email and activate Shared Spaces with instant live sync.
               </p>
 
-              <!-- Monochrome White Pill CTA Button -->
+              <!-- Monochrome Verification Code Box -->
               <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 auto;">
                 <tr>
-                  <td align="center" bgcolor="#f4f4f5" style="border-radius:999px;">
-                    <a
-                      href="{{ .ConfirmationURL }}"
-                      target="_blank"
-                      style="display:inline-block;padding:13px 32px;font-size:15px;font-weight:600;color:#0a0a0b;text-decoration:none;border-radius:999px;letter-spacing:-0.01em;"
-                    >
-                      Confirm email
-                    </a>
+                  <td align="center" bgcolor="#0c0c0e" style="background-color:#0c0c0e;border:1px solid #383842;border-radius:14px;padding:18px 34px;">
+                    <div style="font-size:11px;font-weight:600;letter-spacing:0.12em;text-transform:uppercase;color:#8e8e98;margin-bottom:8px;">
+                      Verification Code
+                    </div>
+                    <div style="font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:34px;line-height:1.15;font-weight:700;letter-spacing:0.24em;color:#ffffff;padding-left:0.24em;">
+                      {{ .Token }}
+                    </div>
                   </td>
                 </tr>
               </table>
+
+              <p style="margin:14px 0 0 0;font-size:12px;line-height:1.5;color:#71717a;">
+                This code expires in 60 minutes. Do not share it with anyone.
+              </p>
             </td>
           </tr>
 
@@ -139,14 +142,8 @@
 
           <!-- Footer -->
           <tr>
-            <td align="center" style="padding:20px 32px 28px 32px;border-top:1px solid #24242a;background-color:#111113;">
-              <p style="margin:0 0 8px 0;font-size:12px;line-height:1.5;color:#71717a;">
-                If the button doesn’t work, copy and paste this link into your browser:
-              </p>
-              <p style="margin:0 0 14px 0;font-size:11.5px;line-height:1.5;word-break:break-all;">
-                <a href="{{ .ConfirmationURL }}" style="color:#d4d4d8;text-decoration:underline;">{{ .ConfirmationURL }}</a>
-              </p>
-              <p style="margin:0;font-size:11.5px;color:#52525b;">
+            <td align="center" style="padding:20px 32px 26px 32px;border-top:1px solid #24242a;background-color:#111113;">
+              <p style="margin:0;font-size:11.5px;line-height:1.5;color:#52525b;">
                 CardForge Studio &middot; If you didn’t create this account, you can safely ignore this email.
               </p>
             </td>

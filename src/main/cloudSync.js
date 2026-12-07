@@ -243,20 +243,50 @@ class CloudSyncService {
   async signUp({ email, password, displayName }) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanName = String(displayName || '').trim();
-    if (!cleanEmail || !password) throw new Error('Email and password are required.');
-    if (String(password).length < 6) throw new Error('Password must be at least 6 characters.');
+    if (!cleanEmail || !password) {
+      return { ok: false, code: 'VALIDATION', error: 'Email and password are required.' };
+    }
+    if (String(password).length < 6) {
+      return { ok: false, code: 'VALIDATION', error: 'Password must be at least 6 characters.' };
+    }
 
+    const resolvedName = cleanName || cleanEmail.split('@')[0];
     const { data, error } = await this.supabase.auth.signUp({
       email: cleanEmail,
       password: String(password),
-      options: { data: { display_name: cleanName || cleanEmail.split('@')[0] } },
+      options: { data: { display_name: resolvedName } },
     });
-    if (error) throw new Error(error.message);
+    if (error) {
+      const msg = String(error.message || '');
+      const code = String(error.code || '');
+      if (/already registered|already exists|email_exists|user_already_exists/i.test(`${msg} ${code}`)) {
+        return {
+          ok: false,
+          code: 'EMAIL_IN_USE',
+          email: cleanEmail,
+          error: 'An account with this email already exists. Please sign in instead.',
+        };
+      }
+      return { ok: false, code: code || 'SIGNUP_FAILED', error: msg || 'Could not create account.' };
+    }
+
+    // Supabase returns an empty identities array instead of an error when email confirmation
+    // is enabled and an account with this email already exists.
+    if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      return {
+        ok: false,
+        code: 'EMAIL_IN_USE',
+        email: cleanEmail,
+        error: 'An account with this email already exists. Please sign in instead.',
+      };
+    }
 
     if (!data.session) {
       return {
+        ok: true,
         needsConfirmation: true,
-        message: 'Account created! Check your email to confirm your address, then sign in.',
+        email: cleanEmail,
+        displayName: resolvedName,
         auth: this.getAuthState(),
       };
     }
@@ -264,23 +294,117 @@ class CloudSyncService {
     this.session = data.session;
     this.user = data.session.user;
     this.savePersistedSession(data.session);
-    await this.ensureProfile(cleanName);
+    await this.ensureProfile(resolvedName);
     await this.refreshAll();
     this.syncSubscriptions();
     this.onAuthChanged(this.getAuthState());
     this.emitLibraryChanged();
-    return { needsConfirmation: false, auth: this.getAuthState() };
+    return {
+      ok: true,
+      needsConfirmation: false,
+      accountCreated: true,
+      email: cleanEmail,
+      displayName: resolvedName,
+      auth: this.getAuthState(),
+    };
+  }
+
+  async verifySignupCode({ email, token, displayName }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanToken = String(token || '').replace(/[\s-]+/g, '').trim();
+    const cleanName = String(displayName || '').trim();
+    if (!cleanEmail) {
+      return { ok: false, code: 'VALIDATION', error: 'Email address is missing.' };
+    }
+    if (!cleanToken || cleanToken.length < 6) {
+      return { ok: false, code: 'VALIDATION', error: 'Enter the 6-digit verification code from your email.' };
+    }
+
+    const { data, error } = await this.supabase.auth.verifyOtp({
+      email: cleanEmail,
+      token: cleanToken,
+      type: 'signup',
+    });
+    if (error) {
+      const msg = String(error.message || '');
+      const friendly = /expired|invalid|token/i.test(msg)
+        ? 'Invalid or expired verification code. Check your email or request a new code.'
+        : (msg || 'Verification failed.');
+      return { ok: false, code: 'OTP_INVALID', error: friendly };
+    }
+
+    if (data?.session) {
+      this.session = data.session;
+      this.user = data.session.user;
+      this.savePersistedSession(data.session);
+      await this.ensureProfile(cleanName || this.user?.user_metadata?.display_name || null);
+      await this.refreshAll();
+      this.syncSubscriptions();
+      this.onAuthChanged(this.getAuthState());
+      this.emitLibraryChanged();
+      return {
+        ok: true,
+        accountCreated: true,
+        email: cleanEmail,
+        displayName: this.getAuthState().user?.displayName || cleanName || cleanEmail.split('@')[0],
+        auth: this.getAuthState(),
+      };
+    }
+
+    return {
+      ok: true,
+      accountCreated: true,
+      needsSignIn: true,
+      email: cleanEmail,
+      displayName: cleanName || cleanEmail.split('@')[0],
+      auth: this.getAuthState(),
+    };
+  }
+
+  async resendSignupCode({ email }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail) {
+      return { ok: false, error: 'Email address is missing.' };
+    }
+    const { error } = await this.supabase.auth.resend({
+      type: 'signup',
+      email: cleanEmail,
+    });
+    if (error) {
+      return { ok: false, error: error.message || 'Could not resend verification code.' };
+    }
+    return { ok: true };
   }
 
   async signIn({ email, password }) {
     const cleanEmail = String(email || '').trim().toLowerCase();
-    if (!cleanEmail || !password) throw new Error('Email and password are required.');
+    if (!cleanEmail || !password) {
+      return { ok: false, code: 'VALIDATION', error: 'Email and password are required.' };
+    }
 
     const { data, error } = await this.supabase.auth.signInWithPassword({
       email: cleanEmail,
       password: String(password),
     });
-    if (error) throw new Error(error.message);
+    if (error) {
+      const msg = String(error.message || '');
+      if (/email not confirmed/i.test(msg)) {
+        return {
+          ok: false,
+          code: 'EMAIL_NOT_CONFIRMED',
+          email: cleanEmail,
+          error: 'This email is not verified yet. Enter the verification code sent to your inbox.',
+        };
+      }
+      if (/invalid login credentials/i.test(msg)) {
+        return {
+          ok: false,
+          code: 'INVALID_CREDENTIALS',
+          error: 'Incorrect email or password.',
+        };
+      }
+      return { ok: false, code: error.code || 'SIGNIN_FAILED', error: msg || 'Sign in failed.' };
+    }
 
     this.session = data.session;
     this.user = data.session.user;
@@ -290,7 +414,7 @@ class CloudSyncService {
     this.syncSubscriptions();
     this.onAuthChanged(this.getAuthState());
     this.emitLibraryChanged();
-    return { auth: this.getAuthState() };
+    return { ok: true, auth: this.getAuthState() };
   }
 
   async signOut() {

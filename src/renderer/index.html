@@ -483,7 +483,7 @@
           <label class="field">
             <span>Cloudflare R2 Media Worker URL (Optional)</span>
             <div class="file-picker-row">
-              <input id="settings-r2-url" type="url" placeholder="https://cardforge-media.your-subdomain.workers.dev" />
+              <input id="settings-r2-url" type="url" />
               <button type="button" id="btn-save-r2-url" class="btn btn-secondary">Save</button>
             </div>
           </label>
@@ -560,11 +560,11 @@
         <input type="hidden" name="spaceId" />
         <label class="field">
           <span>Space Name</span>
-          <input name="name" type="text" required placeholder="e.g. YVOCanvas Team" />
+          <input name="name" type="text" required />
         </label>
         <label class="field">
           <span>Description (Optional)</span>
-          <input name="description" type="text" placeholder="Shared batches for proofing and editing" />
+          <input name="description" type="text" />
         </label>
         <div id="space-kind-wrap" class="field">
           <span>Space Type</span>
@@ -600,7 +600,7 @@
       <form id="form-join-space" class="modal-body">
         <label class="field">
           <span>Space Invite Code</span>
-          <input name="code" type="text" required placeholder="CF-XXXX-XXXX" autocomplete="off" spellcheck="false" />
+          <input name="code" type="text" required autocomplete="off" spellcheck="false" />
         </label>
         <p class="field-hint">Ask your workmate for their Space invite code. Shared batches will appear live in your sidebar.</p>
         <p id="join-space-error" class="form-error" role="alert" hidden></p>
@@ -666,7 +666,7 @@
           <form id="form-auth" class="modal-body-inner">
             <label id="auth-name-field" class="field" hidden>
               <span>Your Name</span>
-              <input name="displayName" type="text" placeholder="e.g. Francis" />
+              <input name="displayName" type="text" />
             </label>
             <label class="field">
               <span>Email</span>
@@ -678,6 +678,10 @@
             </label>
             <p class="field-hint">Personal batches stay 100% local on this device. Sign in to create or join Shared Spaces with instant sync.</p>
             <p id="auth-error" class="form-error" role="alert" hidden></p>
+            <div id="auth-error-actions" class="auth-error-actions" hidden>
+              <button type="button" id="btn-auth-switch-signin" class="btn-inline-link" hidden>Switch to Sign In</button>
+              <button type="button" id="btn-auth-goto-verify" class="btn-inline-link" hidden>Enter verification code</button>
+            </div>
             <p id="auth-info" class="field-hint" hidden></p>
             <div class="modal-footer">
               <button type="button" class="btn btn-ghost" data-close-modal="modal-account">Cancel</button>
@@ -690,7 +694,6 @@
           <div class="info-kv">
             <span class="kv-label">Signed in as</span>
             <strong id="account-profile-email"></strong>
-            <span id="account-sync-status" class="field-hint"></span>
           </div>
           <form id="form-profile" class="modal-body-inner">
             <label class="field">
@@ -705,6 +708,69 @@
             <button type="button" id="btn-cloud-sync-now" class="btn btn-secondary">Sync Now</button>
             <button type="button" id="btn-cloud-signout" class="btn btn-ghost is-danger-text">Sign Out</button>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Verify Email Code Modal -->
+  <div id="modal-verify-email" class="modal-overlay" hidden>
+    <div class="modal-dialog modal-sm" role="dialog" aria-modal="true" aria-labelledby="modal-verify-email-title">
+      <div class="modal-header">
+        <h2 id="modal-verify-email-title">Verify Your Email</h2>
+        <button class="btn-close" data-close-modal="modal-verify-email" aria-label="Close">×</button>
+      </div>
+      <form id="form-verify-email" class="modal-body auth-status-modal">
+        <div class="auth-status-badge" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="4" width="20" height="16" rx="2"/>
+            <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
+          </svg>
+        </div>
+        <p class="auth-status-lead">
+          We sent a 6-digit verification code to <strong id="verify-email-target"></strong>. Enter it below to finish creating your account.
+        </p>
+        <label class="field">
+          <span>Verification Code</span>
+          <input id="verify-code-input" name="token" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required class="otp-input" spellcheck="false" />
+        </label>
+        <p id="verify-email-error" class="form-error" role="alert" hidden></p>
+        <p id="verify-email-info" class="field-hint" hidden></p>
+        <div class="auth-resend-row">
+          <span>Didn’t receive a code?</span>
+          <button type="button" id="btn-resend-verify-code" class="btn-inline-link">Resend code</button>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-verify-back" class="btn btn-ghost">Back</button>
+          <button type="submit" id="btn-verify-code-submit" class="btn btn-primary">Verify Account</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Account Created Confirmation Modal -->
+  <div id="modal-account-created" class="modal-overlay" hidden>
+    <div class="modal-dialog modal-sm" role="dialog" aria-modal="true" aria-labelledby="modal-account-created-title">
+      <div class="modal-header">
+        <h2 id="modal-account-created-title">Account Created</h2>
+        <button class="btn-close" data-close-modal="modal-account-created" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body auth-status-modal is-centered">
+        <div class="auth-status-badge is-success" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"/>
+          </svg>
+        </div>
+        <h3 class="auth-created-heading">Welcome to CardForge Studio</h3>
+        <p class="auth-status-lead">
+          Your email is verified and your account is ready. You can now create or join Shared Spaces with instant live sync.
+        </p>
+        <div class="created-account-card">
+          <strong id="created-account-name"></strong>
+          <span id="created-account-email"></span>
+        </div>
+        <div class="modal-footer is-full">
+          <button type="button" id="btn-account-created-done" class="btn btn-primary">Get Started</button>
         </div>
       </div>
     </div>
