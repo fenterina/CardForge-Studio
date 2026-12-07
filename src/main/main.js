@@ -1156,6 +1156,35 @@ function registerIpc(updates) {
   ipcMain.handle('app:openExternal', (_e, url) => shell.openExternal(url));
   ipcMain.handle('app:openLibraryFolder', () => shell.openPath(store.rootDir));
 
+  // Custom Antigravity Action / Confirm Dialog bridge (replaces native dialog.showMessageBox)
+  let dialogSeq = 0;
+  const pendingDialogs = new Map();
+
+  function showCustomDialog(spec) {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return Promise.resolve(null);
+    }
+    const requestId = `dlg_${++dialogSeq}_${Date.now()}`;
+    return new Promise((resolve) => {
+      pendingDialogs.set(requestId, resolve);
+      mainWindow.webContents.send('ui:showDialog', { requestId, ...spec });
+    });
+  }
+
+  ipcMain.handle('ui:dialogResponse', (_e, { requestId, value }) => {
+    const resolve = pendingDialogs.get(requestId);
+    if (resolve) {
+      pendingDialogs.delete(requestId);
+      resolve(value ?? null);
+    }
+    return true;
+  });
+
+  mainWindow?.on('closed', () => {
+    for (const resolve of pendingDialogs.values()) resolve(null);
+    pendingDialogs.clear();
+  });
+
   const workspaceUrl = pathToFileURL(path.join(__dirname, '..', 'renderer', 'index.html')).href;
   ipcMain.handle('updates:action', async (event, action) => {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame ||
@@ -1168,13 +1197,15 @@ function registerIpc(updates) {
     if (action === 'install') {
       if (downloading) throw new Error('Wait for the card download to finish before restarting.');
       await updates.install(async () => {
-        const { response } = await dialog.showMessageBox(mainWindow, {
-          type: 'question', title: 'Update CardForge Studio',
-          message: `Restart and install CardForge Studio ${updates.state.version}?`,
-          detail: 'Save any card you’re editing before restarting. Your library and settings stay in place.',
-          buttons: ['Later', 'Restart and update'], defaultId: 0, cancelId: 0,
+        const picked = await showCustomDialog({
+          title: `Restart and install CardForge Studio ${updates.state.version}?`,
+          message: 'Save any card you’re editing before restarting. Your library and settings stay in place.',
+          buttons: [
+            { id: 'cancel', label: 'Later', tone: 'secondary' },
+            { id: 'install', label: 'Restart and update', tone: 'primary' },
+          ],
         });
-        return response === 1 && !downloading;
+        return picked === 'install' && !downloading;
       });
     }
     return updates.state;
@@ -1306,10 +1337,31 @@ function registerIpc(updates) {
   ipcMain.handle('cloud:getPresence', () => cloudSync.getPresenceSnapshot());
 
   // Batches (Local + Shared)
-  ipcMain.handle('batches:list', () => [
-    ...store.listBatches(),
-    ...(cloudSync ? cloudSync.listBatches() : []),
-  ]);
+  ipcMain.handle('batches:list', () => {
+    const localBatches = store.listBatches();
+    const rawCloud = cloudSync ? cloudSync.listBatches() : [];
+    const cloudOrder = store.getCloudBatchOrder();
+    const bySpace = new Map();
+    for (const b of rawCloud) {
+      if (!bySpace.has(b.spaceId)) bySpace.set(b.spaceId, []);
+      bySpace.get(b.spaceId).push(b);
+    }
+    const orderedCloud = [];
+    for (const [spaceId, list] of bySpace.entries()) {
+      const order = Array.isArray(cloudOrder[spaceId]) ? cloudOrder[spaceId] : null;
+      if (order && order.length) {
+        const rank = new Map(order.map((id, idx) => [id, idx]));
+        list.sort((a, b) => {
+          const ra = rank.has(a.id) ? rank.get(a.id) : Number.MAX_SAFE_INTEGER;
+          const rb = rank.has(b.id) ? rank.get(b.id) : Number.MAX_SAFE_INTEGER;
+          return ra - rb;
+        });
+      }
+      orderedCloud.push(...list);
+    }
+    return [...localBatches, ...orderedCloud];
+  });
+  ipcMain.handle('batches:reorder', (_e, { spaceId, orderedIds } = {}) => store.reorderBatches(spaceId, orderedIds));
   ipcMain.handle('batches:create', async (_e, payload) => {
     if (payload?.spaceId && cloudSync?.hasSpace(payload.spaceId)) {
       return cloudSync.createBatch(payload);
@@ -1445,10 +1497,11 @@ function registerIpc(updates) {
       if (failedCount && mainWindow) {
         const details = failures.map(({ title, message }) => `${title} — ${message}`);
         if (connectionError) details.push(connectionError);
-        await dialog.showMessageBox(mainWindow, {
-          type: 'warning', title: 'Card downloads',
+        await showCustomDialog({
+          title: 'Card Downloads',
           message: `Saved ${savedIds.length} of ${selected.length} images.`,
           detail: details.join('\n'),
+          buttons: [{ id: 'ok', label: 'OK', tone: 'primary' }],
         });
       }
       return { directory, savedIds, failedCount, skippedCount: uniqueIds.length - selected.length + skippedIds.length };
@@ -1563,12 +1616,18 @@ function registerIpc(updates) {
     }
     let printType = initialTarget?.printType;
     if (!printFolder(printType)) {
-      const { response } = await dialog.showMessageBox(mainWindow, {
-        type: 'question', title: 'Save to Batch', message: 'Choose a print type for this card',
-        buttons: [...printTypes.map((type) => type.label), 'Cancel'],
-        defaultId: printTypes.length, cancelId: printTypes.length, noLink: true,
+      const picked = await showCustomDialog({
+        title: 'Save to Batch',
+        message: 'Choose a print type for this card.',
+        choices: printTypes.map((type) => ({
+          id: type.id,
+          label: type.label,
+          badge: type.badge,
+          hint: `Sorted into ${type.folder} folder`,
+        })),
+        buttons: [{ id: 'cancel', label: 'Cancel', tone: 'secondary' }],
       });
-      printType = printTypes[response]?.id;
+      printType = printTypes.some((t) => t.id === picked) ? picked : null;
       if (!printType) return null;
     }
     const snap = await captureEditorSnapshot(420);
@@ -1591,16 +1650,15 @@ function registerIpc(updates) {
           saved = await cloudSync.updateCard(targetId, patch, { expectedRevision: activeCardRevision });
         } catch (err) {
           if (err.code === 'CARD_CONFLICT' && mainWindow) {
-            const { response } = await dialog.showMessageBox(mainWindow, {
-              type: 'warning',
+            const picked = await showCustomDialog({
               title: 'Shared Card Conflict',
-              message: 'A teammate saved a newer version of this card.',
-              detail: 'Overwrite their changes with your version, or cancel to keep theirs?',
-              buttons: ['Cancel', 'Overwrite with my version'],
-              defaultId: 0,
-              cancelId: 0,
+              message: 'A teammate saved a newer version of this card. Overwrite their changes with your version, or cancel to keep theirs?',
+              buttons: [
+                { id: 'cancel', label: 'Cancel', tone: 'secondary' },
+                { id: 'overwrite', label: 'Overwrite', tone: 'danger' },
+              ],
             });
-            if (response !== 1) return null;
+            if (picked !== 'overwrite') return null;
             saved = await cloudSync.updateCard(targetId, patch, { force: true });
           } else {
             throw err;

@@ -159,6 +159,33 @@ test('verifySignupCode validates format and verifies OTP token cleanly', async (
   assert.deepEqual(receivedArgs, { email: 'new@example.com', token: '123456', type: 'signup' });
 });
 
+test('reorderBatches persists custom order for both local spaces and cloud spaces', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-reorder-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new LibraryStore(dir);
+  const b1 = store.createBatch({ name: 'Alpha', spaceId: DEFAULT_LOCAL_SPACE_ID });
+  const b2 = store.createBatch({ name: 'Beta', spaceId: DEFAULT_LOCAL_SPACE_ID });
+  const b3 = store.createBatch({ name: 'Gamma', spaceId: DEFAULT_LOCAL_SPACE_ID });
+
+  // Reorder local batches into [Alpha, Gamma, Beta]
+  const res = store.reorderBatches(DEFAULT_LOCAL_SPACE_ID, [b1.id, b3.id, b2.id]);
+  assert.equal(res.reordered, true);
+  assert.equal(res.kind, 'local');
+
+  // Verify order persists on fresh reload from disk
+  const reloaded = new LibraryStore(dir);
+  const personalIds = reloaded.listBatches()
+    .filter((b) => b.spaceId === DEFAULT_LOCAL_SPACE_ID)
+    .map((b) => b.id);
+  assert.deepEqual(personalIds.slice(0, 3), [b1.id, b3.id, b2.id]);
+
+  // Reorder cloud space batches persists in settings
+  const cloudRes = reloaded.reorderBatches('cloud_space_1', ['cb_3', 'cb_1', 'cb_2']);
+  assert.equal(cloudRes.reordered, true);
+  assert.equal(cloudRes.kind, 'cloud');
+  assert.deepEqual(new LibraryStore(dir).getCloudBatchOrder().cloud_space_1, ['cb_3', 'cb_1', 'cb_2']);
+});
+
 function makeFakeSupabase({ spaces = [], batches = [], cards = [], members = [], setSessionImpl = null } = {}) {
   const subscribedChannels = [];
   const makeQuery = (rows) => ({

@@ -861,6 +861,18 @@
     </button>
   </div>
 
+  <!-- Unified Antigravity Action & Confirm Dialog -->
+  <dialog id="action-dialog" class="modal-dialog action-dialog" aria-labelledby="action-dialog-title">
+    <div class="action-dialog-header">
+      <h2 id="action-dialog-title"></h2>
+      <button type="button" id="action-dialog-close" class="action-dialog-close" aria-label="Close">×</button>
+    </div>
+    <p id="action-dialog-message" class="action-dialog-message"></p>
+    <pre id="action-dialog-detail" class="action-dialog-detail" hidden></pre>
+    <div id="action-dialog-choices" class="action-dialog-choices" hidden></div>
+    <div id="action-dialog-footer" class="action-dialog-footer"></div>
+  </dialog>
+
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="app.js"></script>

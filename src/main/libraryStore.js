@@ -254,6 +254,53 @@ class LibraryStore {
     return { moved: true, batch, spaceName: space.name };
   }
 
+  reorderBatches(spaceId, orderedBatchIds = []) {
+    const cleanIds = Array.isArray(orderedBatchIds)
+      ? [...new Set(orderedBatchIds.map((id) => String(id || '').trim()).filter(Boolean))]
+      : [];
+    if (!spaceId || !cleanIds.length) return { reordered: false };
+
+    const idx = this.readIndex();
+    const spaces = this.resolveLocalSpaces(idx);
+    const defaultSpaceId = spaces[0].id;
+    const validSpaces = new Set(spaces.map((s) => s.id));
+    const isLocalSpace = validSpaces.has(spaceId);
+
+    if (!isLocalSpace) {
+      // Persist per-device custom batch order for Cloud/Shared Spaces in settings
+      const settings = this.getSettings();
+      const cloudOrder = { ...(settings.cloudBatchOrder || {}) };
+      cloudOrder[spaceId] = cleanIds;
+      this.saveSettings({ cloudBatchOrder: cloudOrder });
+      return { reordered: true, kind: 'cloud', spaceId, orderedIds: cleanIds };
+    }
+
+    const resolveSpace = (b) => (b.spaceId && validSpaces.has(b.spaceId) ? b.spaceId : defaultSpaceId);
+    const spaceBatches = idx.batches.filter((b) => resolveSpace(b) === spaceId);
+    if (spaceBatches.length <= 1) return { reordered: false };
+
+    const byId = new Map(spaceBatches.map((b) => [b.id, b]));
+    const orderedSpaceBatches = [];
+    for (const id of cleanIds) {
+      const b = byId.get(id);
+      if (b) {
+        orderedSpaceBatches.push(b);
+        byId.delete(id);
+      }
+    }
+    // Append any remaining batches in this space that weren't in cleanIds
+    for (const b of byId.values()) orderedSpaceBatches.push(b);
+
+    let cursor = 0;
+    idx.batches = idx.batches.map((b) => (resolveSpace(b) === spaceId ? orderedSpaceBatches[cursor++] : b));
+    this.writeIndex(idx);
+    return { reordered: true, kind: 'local', spaceId, orderedIds: orderedSpaceBatches.map((b) => b.id) };
+  }
+
+  getCloudBatchOrder() {
+    return this.getSettings().cloudBatchOrder || {};
+  }
+
   // ---- Batches ----
 
   listBatches() {

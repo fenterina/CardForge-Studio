@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld('cardForge', {
 
   // Batches
   listBatches: () => ipcRenderer.invoke('batches:list'),
+  reorderBatches: (spaceId, orderedIds) => ipcRenderer.invoke('batches:reorder', { spaceId, orderedIds }),
   createBatch: (payload) => ipcRenderer.invoke('batches:create', payload),
   updateBatch: (id, patch) => ipcRenderer.invoke('batches:update', id, patch),
   deleteBatch: (id) => ipcRenderer.invoke('batches:delete', id),
@@ -83,6 +84,12 @@ contextBridge.exposeInMainWorld('cardForge', {
   deleteCards: (ids, batchId) => ipcRenderer.invoke('cards:deleteSelected', ids, batchId),
 
   // File pickers & Import/Export
+  onShowDialog: (cb) => {
+    const listener = (_evt, spec) => cb(spec);
+    ipcRenderer.on('ui:showDialog', listener);
+    return () => ipcRenderer.removeListener('ui:showDialog', listener);
+  },
+  respondDialog: (requestId, value) => ipcRenderer.invoke('ui:dialogResponse', { requestId, value }),
   onSelectForDownload: (cb) => {
     const listener = () => cb();
     ipcRenderer.on('library:selectForDownload', listener);

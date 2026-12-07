@@ -234,7 +234,10 @@ actionDialogEl?.addEventListener('cancel', (e) => {
   finishActionDialog(null);
 });
 actionDialogEl?.addEventListener('click', (e) => {
-  if (e.target === actionDialogEl) finishActionDialog(null);
+  if (e.target !== actionDialogEl) return;
+  const r = actionDialogEl.getBoundingClientRect();
+  const outside = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  if (outside) finishActionDialog(null);
 });
 
 function showActionDialog(spec = {}) {
