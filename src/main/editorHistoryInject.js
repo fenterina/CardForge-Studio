@@ -68,13 +68,26 @@
     };
   }
 
+  function stableStringify(val) {
+    if (val === null || typeof val !== 'object') return JSON.stringify(val);
+    if (Array.isArray(val)) return '[' + val.map(stableStringify).join(',') + ']';
+    const keys = Object.keys(val).sort();
+    const parts = [];
+    for (const k of keys) {
+      if (val[k] === undefined) continue;
+      parts.push(JSON.stringify(k) + ':' + stableStringify(val[k]));
+    }
+    return '{' + parts.join(',') + '}';
+  }
+
   function captureSnapshot() {
     if (!window.card || typeof window.card !== 'object') return null;
     try {
       const dehydrated = dehydrateValue(window.card);
-      const json = JSON.stringify(dehydrated);
+      const json = stableStringify(dehydrated);
       return {
         json,
+        settledJson: json,
         data: dehydrated,
         uiMeta: readUiMeta(),
         ts: Date.now(),
@@ -84,6 +97,11 @@
     }
   }
 
+  function matchesSnapshot(entry, snap) {
+    if (!entry || !snap) return false;
+    return entry.json === snap.json || entry.settledJson === snap.json;
+  }
+
   // History state
   let stack = [];
   let index = -1;
@@ -91,6 +109,8 @@
   let isRestoring = false;
   let pendingRestore = false;
   let restoreCooldownUntil = 0;
+  let restoreEpoch = 0;
+  let userDirtySinceRestore = true;
   let isPointerDown = false;
   let lastWheelTs = 0;
   let captureTimer = null;
@@ -98,30 +118,48 @@
   let focusedTextStartValue = '';
   let focusedTextDirty = false;
 
+  function getHistoryState(extra = {}) {
+    return {
+      canUndo: index > 0,
+      canRedo: index >= 0 && index < stack.length - 1,
+      undoCount: Math.max(0, index),
+      redoCount: Math.max(0, stack.length - 1 - index),
+      ...extra,
+    };
+  }
+
   function notifyHost(extra = {}) {
     try {
       window.postMessage(
         {
           source: 'cf-history',
           type: 'state',
-          canUndo: index > 0,
-          canRedo: index >= 0 && index < stack.length - 1,
-          undoCount: Math.max(0, index),
-          redoCount: Math.max(0, stack.length - 1 - index),
-          ...extra,
+          ...getHistoryState(extra),
         },
         '*'
       );
     } catch {}
   }
 
+  function syncSettledBaseline(expectedEpoch, expectedIndex) {
+    if (expectedEpoch !== restoreEpoch || expectedIndex !== index || userDirtySinceRestore || paused || isRestoring) {
+      return;
+    }
+    const currentEntry = stack[index];
+    if (!currentEntry) return;
+    const settled = captureSnapshot();
+    if (settled) {
+      currentEntry.settledJson = settled.json;
+    }
+  }
+
   function pushSnapshot(snap) {
     if (!snap) return false;
-    if (index >= 0 && stack[index] && stack[index].json === snap.json) {
+    if (index >= 0 && matchesSnapshot(stack[index], snap)) {
       return false;
     }
 
-    // Drop redo branch when a new edit happens
+    // Drop redo branch when a new user edit happens
     if (index < stack.length - 1) {
       stack = stack.slice(0, index + 1);
     }
@@ -139,6 +177,8 @@
   function resetBaseline() {
     clearTimeout(captureTimer);
     captureTimer = null;
+    restoreEpoch += 1;
+    userDirtySinceRestore = true;
     blobToToken.clear();
     tokenToBlob.clear();
     const snap = captureSnapshot();
@@ -150,7 +190,7 @@
       index = -1;
     }
     notifyHost();
-    return { canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 };
+    return getHistoryState();
   }
 
   function isArtTransformOnlyDiff(a, b) {
@@ -259,6 +299,8 @@
     }
 
     // Ensure CardConjurer buffers & canvas finish redrawing cleanly
+    const epochAtApply = restoreEpoch;
+    const indexAtApply = index;
     const redraw = () => {
       try {
         if (window.cardContext) window.cardContext.setTransform(1, 0, 0, 1, 0, 0);
@@ -267,6 +309,7 @@
         if (typeof window.bottomInfoEdited === 'function') window.bottomInfoEdited();
         if (typeof window.drawCard === 'function') window.drawCard();
       } catch {}
+      syncSettledBaseline(epochAtApply, indexAtApply);
     };
     redraw();
     setTimeout(redraw, 250);
@@ -284,6 +327,8 @@
       return;
     }
 
+    clearTimeout(captureTimer);
+    captureTimer = null;
     isRestoring = true;
     let referenceSnap = prevSnap;
     try {
@@ -298,6 +343,7 @@
     } finally {
       restoreCooldownUntil = Date.now() + 450;
       isRestoring = false;
+      syncSettledBaseline(restoreEpoch, index);
       notifyHost();
     }
   }
@@ -308,12 +354,13 @@
       clearTimeout(captureTimer);
       captureTimer = null;
     }
+    if (!userDirtySinceRestore) return;
     const current = captureSnapshot();
     if (current) pushSnapshot(current);
   }
 
   async function undo(source = 'api') {
-    if (paused) return { ok: false, canUndo: index > 0, canRedo: index < stack.length - 1 };
+    if (paused) return getHistoryState({ ok: false });
 
     // Capture any uncommitted in-progress edit right before undoing so Ctrl+Z undoes it
     if (!isRestoring && Date.now() >= restoreCooldownUntil) {
@@ -322,51 +369,58 @@
 
     if (index <= 0) {
       notifyHost();
-      return { ok: false, canUndo: false, canRedo: index >= 0 && index < stack.length - 1 };
+      return getHistoryState({ ok: false });
     }
 
+    clearTimeout(captureTimer);
+    captureTimer = null;
     const prevSnap = stack[index];
     index -= 1;
+    restoreEpoch += 1;
+    userDirtySinceRestore = false;
     notifyHost({ action: 'undo', source });
     await flushRestore(prevSnap);
-    return {
-      ok: true,
-      canUndo: index > 0,
-      canRedo: index >= 0 && index < stack.length - 1,
-      undoCount: Math.max(0, index),
-      redoCount: Math.max(0, stack.length - 1 - index),
-    };
+    return getHistoryState({ ok: true });
   }
 
   async function redo(source = 'api') {
-    if (paused) return { ok: false, canUndo: index > 0, canRedo: index < stack.length - 1 };
+    if (paused) return getHistoryState({ ok: false });
 
     if (index < 0 || index >= stack.length - 1) {
       notifyHost();
-      return { ok: false, canUndo: index > 0, canRedo: false };
+      return getHistoryState({ ok: false });
     }
 
+    clearTimeout(captureTimer);
+    captureTimer = null;
     const prevSnap = stack[index];
     index += 1;
+    restoreEpoch += 1;
+    userDirtySinceRestore = false;
     notifyHost({ action: 'redo', source });
     await flushRestore(prevSnap);
-    return {
-      ok: true,
-      canUndo: index > 0,
-      canRedo: index >= 0 && index < stack.length - 1,
-      undoCount: Math.max(0, index),
-      redoCount: Math.max(0, stack.length - 1 - index),
-    };
+    return getHistoryState({ ok: true });
   }
 
-  function scheduleCapture(delayMs = 350) {
+  function markUserEditIntent() {
     if (paused || isRestoring || Date.now() < restoreCooldownUntil) return;
+    if (!userDirtySinceRestore) {
+      // Lock in the latest settled CardConjurer state before allowing a new edit to diff against it
+      syncSettledBaseline(restoreEpoch, index);
+      userDirtySinceRestore = true;
+    }
+  }
+
+  function scheduleCapture(delayMs = 350, fromUserInteraction = true) {
+    if (paused || isRestoring || Date.now() < restoreCooldownUntil) return;
+    if (fromUserInteraction) markUserEditIntent();
+    if (!userDirtySinceRestore) return;
     clearTimeout(captureTimer);
     captureTimer = setTimeout(() => {
       captureTimer = null;
-      if (paused || isRestoring || Date.now() < restoreCooldownUntil) return;
+      if (paused || isRestoring || !userDirtySinceRestore || Date.now() < restoreCooldownUntil) return;
       if (isPointerDown || Date.now() - lastWheelTs < 380) {
-        scheduleCapture(300);
+        scheduleCapture(300, false);
         return;
       }
       const snap = captureSnapshot();
@@ -376,6 +430,7 @@
 
   function captureNow() {
     if (paused || isRestoring || Date.now() < restoreCooldownUntil) return;
+    markUserEditIntent();
     clearTimeout(captureTimer);
     captureTimer = null;
     const snap = captureSnapshot();
@@ -409,18 +464,20 @@
 
       // Avoid double-undo: if native text undo brought window.card back to the previous
       // card snapshot, step index back instead of pushing a duplicate snapshot.
-      if (!isRedo && index > 0 && stack[index - 1] && stack[index - 1].json === snap.json) {
+      if (!isRedo && index > 0 && matchesSnapshot(stack[index - 1], snap)) {
         index -= 1;
+        userDirtySinceRestore = false;
         notifyHost();
         return;
       }
-      if (isRedo && index < stack.length - 1 && stack[index + 1] && stack[index + 1].json === snap.json) {
+      if (isRedo && index < stack.length - 1 && matchesSnapshot(stack[index + 1], snap)) {
         index += 1;
+        userDirtySinceRestore = false;
         notifyHost();
         return;
       }
       // Otherwise keep the current snapshot aligned if we are still in the same text edit
-      if (index >= 0 && stack[index] && stack[index].json !== snap.json) {
+      if (index >= 0 && !matchesSnapshot(stack[index], snap)) {
         scheduleCapture(700);
       }
     }, 30);
@@ -444,6 +501,11 @@
         if (canTryNative) {
           e.preventDefault();
           e.stopImmediatePropagation();
+
+          // Commit any uncommitted text edit before native undo so the toolbar Redo button stays synced
+          if (!isRedo && !isRestoring && Date.now() >= restoreCooldownUntil) {
+            flushPendingCaptureIfNeeded();
+          }
 
           try {
             document.execCommand(isRedo ? 'redo' : 'undo');
@@ -514,6 +576,8 @@
           resetBaseline();
         } else if (captureTimer) {
           captureNow();
+        } else {
+          markUserEditIntent();
         }
       }
       isPointerDown = true;
@@ -535,6 +599,8 @@
       if (e.ctrlKey || e.metaKey) return;
       if (Date.now() - lastWheelTs > 500 && captureTimer) {
         captureNow();
+      } else {
+        markUserEditIntent();
       }
       lastWheelTs = Date.now();
       scheduleCapture(450);
@@ -600,7 +666,13 @@
     if (captureTimer) return;
     if (isTextEditableElement(document.activeElement)) return;
     const snap = captureSnapshot();
-    if (snap && (index === -1 || stack[index].json !== snap.json)) {
+    if (!snap) return;
+    if (!userDirtySinceRestore) {
+      // Absorb async CardConjurer normalization after Undo/Redo without wiping the redo branch
+      if (index >= 0 && stack[index]) stack[index].settledJson = snap.json;
+      return;
+    }
+    if (index === -1 || !matchesSnapshot(stack[index], snap)) {
       pushSnapshot(snap);
     }
   }, 800);
@@ -627,11 +699,6 @@
         captureTimer = null;
       }
     },
-    getState: () => ({
-      canUndo: index > 0,
-      canRedo: index >= 0 && index < stack.length - 1,
-      undoCount: Math.max(0, index),
-      redoCount: Math.max(0, stack.length - 1 - index),
-    }),
+    getState: () => getHistoryState(),
   };
 })();
