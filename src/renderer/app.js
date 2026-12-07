@@ -204,6 +204,128 @@ function closeModal(id) {
   syncNativeViews();
 }
 
+// ---- Unified Antigravity Action & Confirm Dialog ----
+const actionDialogEl = document.getElementById('action-dialog');
+const actionDialogTitleEl = document.getElementById('action-dialog-title');
+const actionDialogMsgEl = document.getElementById('action-dialog-message');
+const actionDialogDetailEl = document.getElementById('action-dialog-detail');
+const actionDialogChoicesEl = document.getElementById('action-dialog-choices');
+const actionDialogFooterEl = document.getElementById('action-dialog-footer');
+const actionDialogCloseBtn = document.getElementById('action-dialog-close');
+
+let actionDialogQueue = Promise.resolve();
+let activeActionDialogResolve = null;
+
+function finishActionDialog(value) {
+  const resolve = activeActionDialogResolve;
+  if (!resolve) return;
+  activeActionDialogResolve = null;
+  if (actionDialogEl?.open) {
+    actionDialogEl.close();
+  }
+  state.modalOpenCount = Math.max(0, state.modalOpenCount - 1);
+  syncNativeViews();
+  resolve(value ?? null);
+}
+
+actionDialogCloseBtn?.addEventListener('click', () => finishActionDialog(null));
+actionDialogEl?.addEventListener('cancel', (e) => {
+  e.preventDefault();
+  finishActionDialog(null);
+});
+actionDialogEl?.addEventListener('click', (e) => {
+  if (e.target === actionDialogEl) finishActionDialog(null);
+});
+
+function showActionDialog(spec = {}) {
+  const run = () => new Promise((resolve) => {
+    if (!actionDialogEl) {
+      resolve(null);
+      return;
+    }
+    activeActionDialogResolve = resolve;
+    actionDialogTitleEl.textContent = spec.title || 'Confirm';
+    actionDialogMsgEl.textContent = spec.message || '';
+    actionDialogMsgEl.hidden = !spec.message;
+
+    if (spec.detail) {
+      actionDialogDetailEl.textContent = spec.detail;
+      actionDialogDetailEl.hidden = false;
+    } else {
+      actionDialogDetailEl.textContent = '';
+      actionDialogDetailEl.hidden = true;
+    }
+
+    actionDialogChoicesEl.innerHTML = '';
+    if (Array.isArray(spec.choices) && spec.choices.length) {
+      for (const ch of spec.choices) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'action-choice-btn';
+        btn.innerHTML = `
+          ${ch.badge ? `<span class="action-choice-badge">${escapeHtml(ch.badge)}</span>` : ''}
+          <span class="action-choice-copy">
+            <span class="action-choice-label">${escapeHtml(ch.label || '')}</span>
+            ${ch.hint ? `<span class="action-choice-hint">${escapeHtml(ch.hint)}</span>` : ''}
+          </span>
+          <span class="action-choice-arrow" aria-hidden="true">›</span>
+        `;
+        btn.addEventListener('click', () => finishActionDialog(ch.id));
+        actionDialogChoicesEl.appendChild(btn);
+      }
+      actionDialogChoicesEl.hidden = false;
+    } else {
+      actionDialogChoicesEl.hidden = true;
+    }
+
+    actionDialogFooterEl.innerHTML = '';
+    const buttons = Array.isArray(spec.buttons) && spec.buttons.length
+      ? spec.buttons
+      : [
+          { id: 'cancel', label: 'Cancel', tone: 'secondary' },
+          { id: 'confirm', label: 'Confirm', tone: 'primary' },
+        ];
+    let focusTarget = null;
+    for (const b of buttons) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const tone = b.tone === 'danger' ? 'danger' : b.tone === 'primary' ? 'primary' : 'secondary';
+      btn.className = `btn-pill btn-pill-${tone}`;
+      btn.textContent = b.label || 'OK';
+      btn.addEventListener('click', () => finishActionDialog(b.id === 'cancel' ? null : b.id));
+      actionDialogFooterEl.appendChild(btn);
+      if (tone === 'primary' || tone === 'danger') focusTarget = btn;
+    }
+
+    state.modalOpenCount += 1;
+    syncNativeViews();
+    actionDialogEl.showModal();
+    const firstChoice = actionDialogChoicesEl.querySelector('button');
+    (firstChoice || focusTarget || actionDialogFooterEl.querySelector('button'))?.focus();
+  });
+
+  const next = actionDialogQueue.then(run, run);
+  actionDialogQueue = next.catch(() => {});
+  return next;
+}
+
+async function confirmAction({ title, message, confirmLabel = 'Delete', cancelLabel = 'Cancel', tone = 'danger' }) {
+  const picked = await showActionDialog({
+    title,
+    message,
+    buttons: [
+      { id: 'cancel', label: cancelLabel, tone: 'secondary' },
+      { id: 'confirm', label: confirmLabel, tone },
+    ],
+  });
+  return picked === 'confirm';
+}
+
+api.onShowDialog?.(async ({ requestId, ...spec }) => {
+  const value = await showActionDialog(spec);
+  await api.respondDialog(requestId, value);
+});
+
 // ---- Data Loading & Rendering ----
 
 let refreshVersion = 0;
@@ -899,7 +1021,12 @@ els.spaceMenu.addEventListener('click', async (e) => {
   }
   if (action === 'delete') {
     if (space.kind === 'cloud' && space.role !== 'owner') {
-      if (!confirm(`Leave Shared Space "${space.name}"? You can rejoin anytime with an invite code.`)) return;
+      const ok = await confirmAction({
+        title: 'Leave Space',
+        message: `Are you sure you want to leave "${space.name}"? You can rejoin anytime with an invite code.`,
+        confirmLabel: 'Leave',
+      });
+      if (!ok) return;
       try {
         await api.leaveSpace(space.id);
         if (state.selectedSpaceId === space.id) state.selectedSpaceId = null;
@@ -911,9 +1038,14 @@ els.spaceMenu.addEventListener('click', async (e) => {
       return;
     }
     const msg = space.kind === 'cloud'
-      ? `Permanently delete Shared Space "${space.name}" and all its shared batches for everyone?`
+      ? `Are you sure you want to permanently delete "${space.name}" and all its shared batches for everyone? This action cannot be undone.`
       : `Delete local Space "${space.name}"? Its batches will be kept and moved to another local space.`;
-    if (!confirm(msg)) return;
+    const ok = await confirmAction({
+      title: 'Delete Space',
+      message: msg,
+      confirmLabel: 'Delete',
+    });
+    if (!ok) return;
     try {
       await api.deleteSpace(space.id);
       if (state.selectedSpaceId === space.id) state.selectedSpaceId = null;
@@ -965,15 +1097,20 @@ els.batchMenu.addEventListener('click', async (e) => {
     let msg;
     if (isCloud) {
       msg = b.cardCount > 0
-        ? `Permanently delete shared batch "${b.name}" and its ${b.cardCount} card(s) for everyone in this Shared Space?`
-        : `Delete empty shared batch "${b.name}"?`;
+        ? `Are you sure you want to permanently delete "${b.name}" and its ${b.cardCount} card(s) for everyone in this Shared Space? This action cannot be undone.`
+        : `Are you sure you want to delete empty shared batch "${b.name}"?`;
     } else {
       const fallback = localBatches.find((x) => x.id !== id);
       msg = b.cardCount > 0
-        ? `Delete batch "${b.name}"?\n\nIts ${b.cardCount} card(s) will be kept and moved to "${fallback?.name || 'another batch'}".`
-        : `Delete empty batch "${b.name}"?`;
+        ? `Delete "${b.name}"? Its ${b.cardCount} card(s) will be kept and moved to "${fallback?.name || 'another batch'}".`
+        : `Are you sure you want to delete empty batch "${b.name}"?`;
     }
-    if (!confirm(msg)) return;
+    const ok = await confirmAction({
+      title: 'Delete Batch',
+      message: msg,
+      confirmLabel: 'Delete',
+    });
+    if (!ok) return;
     try {
       await api.deleteBatch(id);
       if (state.selectedBatchId === id) {
@@ -1072,6 +1209,7 @@ let draggedCards = null;
 let draggedBatch = null;
 let dropRow = null;
 let dropSpaceGroup = null;
+let reorderTarget = null; // { row, position: 'before' | 'after' }
 
 function highlightDropRow(row) {
   if (row === dropRow) return;
@@ -1087,6 +1225,19 @@ function highlightDropSpace(group) {
   dropSpaceGroup = group;
 }
 
+function highlightReorderRow(row, position = null) {
+  if (reorderTarget?.row === row && reorderTarget?.position === position) return;
+  if (reorderTarget?.row) {
+    reorderTarget.row.classList.remove('is-reorder-before', 'is-reorder-after');
+  }
+  if (row && position) {
+    row.classList.add(position === 'before' ? 'is-reorder-before' : 'is-reorder-after');
+    reorderTarget = { row, position };
+  } else {
+    reorderTarget = null;
+  }
+}
+
 function endCardDrag() {
   draggedCards = null;
   highlightDropRow(null);
@@ -1097,6 +1248,7 @@ function endBatchDrag() {
   if (draggedBatch?.rowEl) draggedBatch.rowEl.classList.remove('is-batch-dragging');
   draggedBatch = null;
   highlightDropSpace(null);
+  highlightReorderRow(null);
 }
 
 els.cardsGrid.addEventListener('pointerdown', (e) => {
@@ -1185,8 +1337,59 @@ async function moveBatchIntoSpace(batchId, targetSpaceId) {
   }
 }
 
+function destinationReorderRow(e) {
+  if (!draggedBatch || refreshing || state.selectionBusy || !e.dataTransfer.types.includes(batchDragType)) return null;
+  const row = e.target.closest('[data-batch-row]');
+  if (!row || row.dataset.spaceId !== draggedBatch.sourceSpaceId) return null;
+  if (row.dataset.batchRow === draggedBatch.batchId) return { row, same: true, position: null };
+  const rect = row.getBoundingClientRect();
+  const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+  return { row, same: false, position };
+}
+
+async function reorderBatchInSpace(spaceId, draggedBatchId, targetBatchId, position) {
+  const spaceBatches = state.batches.filter((b) => b.spaceId === spaceId);
+  const currentIds = spaceBatches.map((b) => b.id);
+  const fromIdx = currentIds.indexOf(draggedBatchId);
+  const targetIdx = currentIds.indexOf(targetBatchId);
+  if (fromIdx === -1 || targetIdx === -1 || draggedBatchId === targetBatchId) return;
+
+  const nextIds = currentIds.filter((id) => id !== draggedBatchId);
+  const insertAt = nextIds.indexOf(targetBatchId) + (position === 'after' ? 1 : 0);
+  nextIds.splice(insertAt, 0, draggedBatchId);
+
+  if (nextIds.every((id, i) => id === currentIds[i])) return;
+
+  // Optimistic local state update so sidebar reorders immediately with zero flicker
+  const byId = new Map(spaceBatches.map((b) => [b.id, b]));
+  const reorderedSpaceBatches = nextIds.map((id) => byId.get(id)).filter(Boolean);
+  let cursor = 0;
+  state.batches = state.batches.map((b) => (b.spaceId === spaceId ? reorderedSpaceBatches[cursor++] : b));
+  renderBatches();
+
+  try {
+    await api.reorderBatches(spaceId, nextIds);
+  } catch (err) {
+    showToast(err.message || 'Could not save batch order', 4500);
+    await refreshData();
+  }
+}
+
 els.batchList.addEventListener('dragover', (e) => {
   if (draggedBatch) {
+    const reorder = destinationReorderRow(e);
+    if (reorder) {
+      highlightDropSpace(null);
+      if (reorder.same) {
+        highlightReorderRow(null);
+      } else {
+        highlightReorderRow(reorder.row, reorder.position);
+      }
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      return;
+    }
+    highlightReorderRow(null);
     const group = destinationSpaceGroup(e);
     highlightDropSpace(group);
     if (!group) return;
@@ -1203,9 +1406,22 @@ els.batchList.addEventListener('dragover', (e) => {
 els.batchList.addEventListener('dragleave', (e) => {
   if (dropRow && !dropRow.contains(e.relatedTarget)) highlightDropRow(null);
   if (dropSpaceGroup && !dropSpaceGroup.contains(e.relatedTarget)) highlightDropSpace(null);
+  if (reorderTarget?.row && !reorderTarget.row.contains(e.relatedTarget)) highlightReorderRow(null);
 });
 els.batchList.addEventListener('drop', (e) => {
   if (draggedBatch) {
+    const reorder = destinationReorderRow(e);
+    if (reorder) {
+      e.preventDefault();
+      const { batchId, sourceSpaceId } = draggedBatch;
+      const targetBatchId = reorder.row.dataset.batchRow;
+      const position = reorder.position;
+      endBatchDrag();
+      if (!reorder.same && position) {
+        reorderBatchInSpace(sourceSpaceId, batchId, targetBatchId, position);
+      }
+      return;
+    }
     const group = destinationSpaceGroup(e);
     if (!group) return;
     e.preventDefault();
@@ -1250,7 +1466,14 @@ api.onDownloadProgress(({ current, total }) => {
 async function runLibraryAction(action, ids, format) {
   if (refreshing || state.selectionBusy || !ids.length) return;
   const cardsLabel = ids.length === 1 ? '1 card' : `${ids.length} cards`;
-  if (action === 'delete' && !confirm(`Permanently delete ${cardsLabel} from your library?`)) return;
+  if (action === 'delete') {
+    const ok = await confirmAction({
+      title: ids.length === 1 ? 'Delete Card' : 'Delete Cards',
+      message: `Are you sure you want to permanently delete ${cardsLabel} from your library? This action cannot be undone.`,
+      confirmLabel: 'Delete',
+    });
+    if (!ok) return;
+  }
   state.selectionBusy = true;
   state.selectionProgress = action === 'delete' ? 'Deleting…' : 'Preparing download…';
   renderSelection();
@@ -1387,7 +1610,12 @@ els.cardsGrid.addEventListener('click', async (e) => {
     await runLibraryAction('download', [cardId], 'png');
   } else if (action === 'delete') {
     const card = state.cards.find((c) => c.id === cardId);
-    if (confirm(`Delete "${card?.displayTitle || 'this card'}" from your library?`)) {
+    const ok = await confirmAction({
+      title: 'Delete Card',
+      message: `Are you sure you want to delete "${card?.displayTitle || 'this card'}"? This action cannot be undone.`,
+      confirmLabel: 'Delete',
+    });
+    if (ok) {
       await api.deleteCard(cardId);
       showToast('Card deleted');
       await refreshData();
@@ -1992,7 +2220,12 @@ document.getElementById('share-members-list')?.addEventListener('change', async 
 document.getElementById('share-members-list')?.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-member-remove]');
   if (!btn || !state.shareSpaceId) return;
-  if (!confirm('Remove this member from the Shared Space?')) return;
+  const ok = await confirmAction({
+    title: 'Remove Member',
+    message: 'Remove this member from the Shared Space? They will lose access until invited again.',
+    confirmLabel: 'Remove',
+  });
+  if (!ok) return;
   try {
     await api.removeSpaceMember(state.shareSpaceId, btn.dataset.memberRemove);
     await refreshShareMembersList(state.shareSpaceId, true);
@@ -2004,7 +2237,12 @@ document.getElementById('share-members-list')?.addEventListener('click', async (
 
 document.getElementById('btn-leave-shared-space')?.addEventListener('click', async () => {
   if (!state.shareSpaceId) return;
-  if (!confirm('Leave this Shared Space?')) return;
+  const ok = await confirmAction({
+    title: 'Leave Space',
+    message: 'Are you sure you want to leave this Shared Space? You can rejoin anytime with an invite code.',
+    confirmLabel: 'Leave',
+  });
+  if (!ok) return;
   try {
     await api.leaveSpace(state.shareSpaceId);
     closeModal('modal-share-space');
@@ -2296,7 +2534,22 @@ api.onEditorHistoryState((history) => {
 });
 
 api.onCloudAuthChanged((auth) => {
+  const prevSignedIn = Boolean(state.cloudAuth?.signedIn);
+  const prevSpaceCount = Number(state.cloudAuth?.spaceCount || 0);
   renderCloudAccountUi(auth);
+  const nextSignedIn = Boolean(auth?.signedIn);
+  const nextSpaceCount = Number(auth?.spaceCount || 0);
+  if (prevSignedIn !== nextSignedIn || prevSpaceCount !== nextSpaceCount) {
+    refreshData();
+  }
+});
+
+window.addEventListener('online', () => {
+  api.cloudSyncNow()
+    .then((auth) => {
+      if (auth) renderCloudAccountUi(auth);
+    })
+    .catch(() => {});
 });
 
 api.onCloudPresenceChanged((presence) => {

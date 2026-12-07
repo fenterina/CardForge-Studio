@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { LibraryStore, DEFAULT_LOCAL_SPACE_ID } = require('../src/main/libraryStore');
-const { CloudSyncService, normalizeR2Url } = require('../src/main/cloudSync');
+const { CloudSyncService, normalizeR2Url, isAuthRejectionError } = require('../src/main/cloudSync');
 
 function tempStore(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-spaces-'));
@@ -157,4 +157,137 @@ test('verifySignupCode validates format and verifies OTP token cleanly', async (
   assert.equal(okRes.ok, true);
   assert.equal(okRes.accountCreated, true);
   assert.deepEqual(receivedArgs, { email: 'new@example.com', token: '123456', type: 'signup' });
+});
+
+function makeFakeSupabase({ spaces = [], batches = [], cards = [], members = [], setSessionImpl = null } = {}) {
+  const subscribedChannels = [];
+  const makeQuery = (rows) => ({
+    select: () => ({
+      eq: async () => ({ data: rows, error: null }),
+      order: async () => ({ data: rows, error: null }),
+    }),
+  });
+  return {
+    subscribedChannels,
+    auth: {
+      setSession: setSessionImpl || (async (tokens) => ({
+        data: {
+          session: {
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            user: { id: 'u1', email: 'owner@example.com', user_metadata: { display_name: 'Owner' } },
+          },
+        },
+        error: null,
+      })),
+    },
+    rpc: async () => ({ data: { display_name: 'Owner' }, error: null }),
+    from: (table) => {
+      if (table === 'space_members') return makeQuery(members);
+      if (table === 'spaces') return makeQuery(spaces);
+      if (table === 'batches') return makeQuery(batches);
+      if (table === 'cards') return makeQuery(cards);
+      return makeQuery([]);
+    },
+    channel: (name) => {
+      const ch = {
+        name,
+        on() { return ch; },
+        subscribe(cb) {
+          subscribedChannels.push(name);
+          if (cb) cb('SUBSCRIBED');
+          return ch;
+        },
+        track: async () => {},
+        presenceState: () => ({}),
+      };
+      return ch;
+    },
+    removeChannel: async () => {},
+  };
+}
+
+test('init restores persisted session, loads shared spaces, and notifies renderer library immediately', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-autosync-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  let libraryChangedCount = 0;
+  let authChangedCount = 0;
+  const mgr = new CloudSyncService({
+    rootDir: dir,
+    autoSyncIntervalMs: 0,
+    onLibraryChanged: () => { libraryChangedCount += 1; },
+    onAuthChanged: () => { authChangedCount += 1; },
+  });
+  t.after(() => mgr.dispose());
+
+  mgr.savePersistedSession({ access_token: 'tok-a', refresh_token: 'ref-a' });
+  mgr.supabase = makeFakeSupabase({
+    members: [{ space_id: 'sp-yvoc', role: 'owner' }],
+    spaces: [{ id: 'sp-yvoc', name: 'YVOC', description: '', owner_id: 'u1', invite_code: 'CF-1234', updated_at: '2026-12-07T07:00:00Z' }],
+    batches: [{ id: 'cbatch_1', space_id: 'sp-yvoc', name: 'December 6', description: '', created_by: 'u1', updated_at: '2026-12-07T08:00:00Z' }],
+    cards: [{ id: 'ccard_1', space_id: 'sp-yvoc', batch_id: 'cbatch_1', title: 'Test Card', revision: 1, updated_at: '2026-12-07T08:00:00Z' }],
+  });
+
+  const auth = await mgr.init();
+  assert.equal(auth.signedIn, true);
+  assert.equal(mgr.listSpaces().length, 1);
+  assert.equal(mgr.listBatches().length, 1);
+  assert.equal(mgr.listBatches()[0].name, 'December 6');
+  assert.ok(authChangedCount >= 1);
+
+  // Wait past the 80ms emitLibraryChanged debounce
+  await new Promise((r) => setTimeout(r, 140));
+  assert.equal(libraryChangedCount, 1);
+
+  // Subsequent silent sync with unchanged snapshot does not re-emit library:changed
+  const changed = await mgr.syncSilently({ force: true });
+  assert.equal(changed, false);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(libraryChangedCount, 1);
+});
+
+test('init preserves persisted session on transient network error and recovers automatically on silent sync', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-offline-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  assert.equal(isAuthRejectionError({ name: 'AuthRetryableFetchError', message: 'fetch failed', status: 0 }), false);
+  assert.equal(isAuthRejectionError({ message: 'Invalid Refresh Token: Refresh Token Not Found', status: 400 }), true);
+
+  const mgr = new CloudSyncService({ rootDir: dir, autoSyncIntervalMs: 0 });
+  t.after(() => mgr.dispose());
+  mgr.savePersistedSession({ access_token: 'tok-a', refresh_token: 'ref-a' });
+
+  let online = false;
+  mgr.supabase = makeFakeSupabase({
+    members: [{ space_id: 'sp-1', role: 'owner' }],
+    spaces: [{ id: 'sp-1', name: 'YVOC', description: '', owner_id: 'u1', invite_code: 'CF-1234', updated_at: '2026-12-07T07:00:00Z' }],
+    setSessionImpl: async (tokens) => {
+      if (!online) {
+        return { data: { session: null }, error: { name: 'AuthRetryableFetchError', message: 'fetch failed', status: 0 } };
+      }
+      return {
+        data: {
+          session: {
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            user: { id: 'u1', email: 'owner@example.com', user_metadata: { display_name: 'Owner' } },
+          },
+        },
+        error: null,
+      };
+    },
+  });
+
+  // First startup while offline keeps session file intact
+  const offlineAuth = await mgr.init();
+  assert.equal(offlineAuth.signedIn, false);
+  assert.equal(fs.existsSync(mgr.sessionFile), true);
+
+  // Network returns -> silent sync automatically restores session and spaces
+  online = true;
+  const recovered = await mgr.syncSilently({ force: true });
+  assert.equal(recovered, true);
+  assert.equal(mgr.getAuthState().signedIn, true);
+  assert.equal(mgr.listSpaces().length, 1);
 });

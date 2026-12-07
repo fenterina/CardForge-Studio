@@ -82,12 +82,28 @@ function mapCardRow(row) {
   };
 }
 
+function isAuthRejectionError(error) {
+  if (!error) return false;
+  const name = String(error.name || '');
+  const msg = String(error.message || '');
+  const code = String(error.code || '');
+  const status = Number(error.status || 0);
+  if (/retryable|fetch|network|timeout/i.test(name)) return false;
+  if (/fetch failed|network|econn|enotfound|etimedout|timeout|socket|offline/i.test(msg)) return false;
+  if (status >= 500 || status === 0 && !/invalid|expired|revoked|not_found|jwt|refresh_token/i.test(`${msg} ${code}`)) {
+    return false;
+  }
+  if (status >= 400 && status < 500) return true;
+  return /invalid refresh token|refresh_token_not_found|invalid_grant|invalid jwt|session_not_found|user_not_found/i.test(`${msg} ${code}`);
+}
+
 class CloudSyncService {
-  constructor({ rootDir, store, safeStorage = null, nativeImage = null, onLibraryChanged = () => {}, onAuthChanged = () => {}, onPresenceChanged = () => {} }) {
+  constructor({ rootDir, store, safeStorage = null, nativeImage = null, autoSyncIntervalMs = 60000, onLibraryChanged = () => {}, onAuthChanged = () => {}, onPresenceChanged = () => {} }) {
     this.rootDir = rootDir;
     this.store = store;
     this.safeStorage = safeStorage;
     this.nativeImage = nativeImage;
+    this.autoSyncIntervalMs = Number(autoSyncIntervalMs) >= 0 ? Number(autoSyncIntervalMs) : 60000;
     this.onLibraryChanged = onLibraryChanged;
     this.onAuthChanged = onAuthChanged;
     this.onPresenceChanged = onPresenceChanged;
@@ -123,6 +139,12 @@ class CloudSyncService {
 
     this.inflightDownloads = new Map();
     this.changeDebounceTimer = null;
+    this.autoSyncTimer = null;
+    this.reconnectTimer = null;
+    this.initInFlight = null;
+    this.syncInFlight = null;
+    this.lastSyncedAt = 0;
+    this.disposed = false;
 
     this.supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (nextSession) {
@@ -189,25 +211,47 @@ class CloudSyncService {
   }
 
   async init() {
-    const persisted = this.loadPersistedSession();
-    if (!persisted) return this.getAuthState();
-    try {
-      const { data, error } = await this.supabase.auth.setSession(persisted);
-      if (error || !data?.session) {
-        this.clearPersistedSession();
-        return this.getAuthState();
+    if (this.disposed) return this.getAuthState();
+    if (this.initInFlight) return this.initInFlight;
+
+    this.initInFlight = (async () => {
+      const persisted = this.loadPersistedSession();
+      if (!persisted) return this.getAuthState();
+      try {
+        const { data, error } = await this.supabase.auth.setSession(persisted);
+        if (error || !data?.session) {
+          if (isAuthRejectionError(error)) {
+            this.clearPersistedSession();
+            this.stopAutoSync();
+          } else {
+            this.startAutoSync();
+            this.scheduleReconnect(5000);
+          }
+          return this.getAuthState();
+        }
+        this.session = data.session;
+        this.user = data.session.user;
+        this.savePersistedSession(data.session);
+        await this.ensureProfile();
+        await this.refreshAll();
+        this.syncSubscriptions();
+        this.startAutoSync();
+        this.onAuthChanged(this.getAuthState());
+        this.emitLibraryChanged();
+      } catch {
+        // Offline startup: keep session file intact and retry automatically when connectivity returns
+        this.connected = false;
+        this.startAutoSync();
+        this.scheduleReconnect(5000);
       }
-      this.session = data.session;
-      this.user = data.session.user;
-      this.savePersistedSession(data.session);
-      await this.ensureProfile();
-      await this.refreshAll();
-      this.syncSubscriptions();
-      this.onAuthChanged(this.getAuthState());
-    } catch {
-      // Offline startup: keep session file intact so next launch/sync reconnects cleanly
+      return this.getAuthState();
+    })();
+
+    try {
+      return await this.initInFlight;
+    } finally {
+      this.initInFlight = null;
     }
-    return this.getAuthState();
   }
 
   getAuthState() {
@@ -297,6 +341,7 @@ class CloudSyncService {
     await this.ensureProfile(resolvedName);
     await this.refreshAll();
     this.syncSubscriptions();
+    this.startAutoSync();
     this.onAuthChanged(this.getAuthState());
     this.emitLibraryChanged();
     return {
@@ -340,6 +385,7 @@ class CloudSyncService {
       await this.ensureProfile(cleanName || this.user?.user_metadata?.display_name || null);
       await this.refreshAll();
       this.syncSubscriptions();
+      this.startAutoSync();
       this.onAuthChanged(this.getAuthState());
       this.emitLibraryChanged();
       return {
@@ -412,12 +458,16 @@ class CloudSyncService {
     await this.ensureProfile();
     await this.refreshAll();
     this.syncSubscriptions();
+    this.startAutoSync();
     this.onAuthChanged(this.getAuthState());
     this.emitLibraryChanged();
     return { ok: true, auth: this.getAuthState() };
   }
 
   async signOut() {
+    this.stopAutoSync();
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     await this.teardownSubscriptions();
     try {
       await this.supabase.auth.signOut();
@@ -458,10 +508,105 @@ class CloudSyncService {
     }, 80);
   }
 
-  // ---- Snapshot Sync ----
+  // ---- Snapshot Sync & Auto-Sync ----
+
+  computeSnapshotSignature() {
+    const spacesSig = [...this.spaces.values()]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((s) => `${s.id}|${s.name}|${s.role}|${s.inviteCode || ''}|${s.updatedAt || ''}`)
+      .join(';');
+    const batchesSig = [...this.batches.values()]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((b) => `${b.id}|${b.spaceId}|${b.name}|${b.updatedAt || ''}`)
+      .join(';');
+    const cardsSig = [...this.cards.values()]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((c) => `${c.id}|${c.batchId}|${c.revision}|${c.title}|${c.status}|${c.printType || ''}|${c.thumbKey || ''}|${c.artKey || ''}|${c.updatedAt || ''}`)
+      .join(';');
+    return `${spacesSig}#${batchesSig}#${cardsSig}`;
+  }
+
+  startAutoSync() {
+    if (this.disposed || this.autoSyncIntervalMs <= 0 || this.autoSyncTimer) return;
+    this.autoSyncTimer = setInterval(() => {
+      this.syncSilently({ minIntervalMs: Math.floor(this.autoSyncIntervalMs * 0.75) }).catch(() => {});
+    }, this.autoSyncIntervalMs);
+    if (typeof this.autoSyncTimer.unref === 'function') this.autoSyncTimer.unref();
+  }
+
+  stopAutoSync() {
+    if (this.autoSyncTimer) {
+      clearInterval(this.autoSyncTimer);
+      this.autoSyncTimer = null;
+    }
+  }
+
+  scheduleReconnect(delayMs = 5000) {
+    if (this.disposed || this.reconnectTimer) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.syncSilently({ force: true, resubscribe: true }).catch(() => {});
+    }, delayMs);
+    if (typeof this.reconnectTimer.unref === 'function') this.reconnectTimer.unref();
+  }
+
+  async syncSilently({ minIntervalMs = 0, force = false, resubscribe = false } = {}) {
+    if (this.disposed) return false;
+    if (this.syncInFlight) return this.syncInFlight;
+    if (!force && minIntervalMs > 0 && this.lastSyncedAt > 0 && (Date.now() - this.lastSyncedAt) < minIntervalMs) {
+      return false;
+    }
+
+    this.syncInFlight = (async () => {
+      if (!this.user) {
+        if (!fs.existsSync(this.sessionFile)) return false;
+        await this.init();
+        return Boolean(this.user);
+      }
+
+      const wasConnected = this.connected;
+      const prevSpaceCount = this.spaces.size;
+      try {
+        const { changed } = await this.refreshAll();
+        if (resubscribe) {
+          await this.teardownSubscriptions();
+        }
+        this.syncSubscriptions();
+        if (changed || !wasConnected || prevSpaceCount !== this.spaces.size) {
+          this.onAuthChanged(this.getAuthState());
+          this.emitLibraryChanged();
+        }
+        return changed;
+      } catch {
+        if (this.connected) {
+          this.connected = false;
+          this.onAuthChanged(this.getAuthState());
+        }
+        this.scheduleReconnect(10000);
+        return false;
+      }
+    })();
+
+    try {
+      return await this.syncInFlight;
+    } finally {
+      this.syncInFlight = null;
+    }
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.stopAutoSync();
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    clearTimeout(this.changeDebounceTimer);
+    this.changeDebounceTimer = null;
+    this.teardownSubscriptions().catch(() => {});
+  }
 
   async refreshAll() {
-    if (!this.user) return;
+    if (!this.user) return { changed: false };
+    const beforeSig = this.computeSnapshotSignature();
     const [membersRes, spacesRes, batchesRes, cardsRes] = await Promise.all([
       this.supabase.from('space_members').select('space_id, role').eq('user_id', this.user.id),
       this.supabase.from('spaces').select('*').order('created_at', { ascending: true }),
@@ -512,6 +657,10 @@ class CloudSyncService {
       if (!this.batches.has(row.batch_id)) continue;
       this.cards.set(row.id, mapCardRow(row));
     }
+
+    this.lastSyncedAt = Date.now();
+    const afterSig = this.computeSnapshotSignature();
+    return { changed: beforeSig !== afterSig };
   }
 
   // ---- Realtime Subscriptions & Live Editing Presence ----
@@ -588,11 +737,23 @@ class CloudSyncService {
         .subscribe(async (status) => {
           const isSub = status === 'SUBSCRIBED';
           if (isSub) {
+            const wasDisconnected = !this.connected;
             this.connected = true;
             this.onAuthChanged(this.getAuthState());
             try {
               await channel.track(this.buildPresencePayload(spaceId));
             } catch {}
+            if (wasDisconnected && this.lastSyncedAt > 0 && (Date.now() - this.lastSyncedAt) > 5000) {
+              this.syncSilently({ minIntervalMs: 5000 }).catch(() => {});
+            }
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            if (!this.disposed && this.user && this.spaces.has(spaceId)) {
+              if (this.connected) {
+                this.connected = false;
+                this.onAuthChanged(this.getAuthState());
+              }
+              this.scheduleReconnect(5000);
+            }
           }
         });
 
@@ -1588,4 +1749,4 @@ class CloudSyncService {
   }
 }
 
-module.exports = { CloudSyncService, normalizeR2Url, compressThumbBuffer };
+module.exports = { CloudSyncService, normalizeR2Url, compressThumbBuffer, isAuthRejectionError };

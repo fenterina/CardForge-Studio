@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativeImage, safeStorage } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativeImage, safeStorage, powerMonitor } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -1100,7 +1100,10 @@ function createWindow() {
   });
 
   mainWindow.on('resize', layoutViews);
-  mainWindow.on('focus', () => mainWindow?.webContents.send('window:focusChanged', true));
+  mainWindow.on('focus', () => {
+    mainWindow?.webContents.send('window:focusChanged', true);
+    cloudSync?.syncSilently({ minIntervalMs: 15000 }).catch(() => {});
+  });
   mainWindow.on('blur', () => mainWindow?.webContents.send('window:focusChanged', false));
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('window:maximizedChanged', true);
@@ -1111,6 +1114,17 @@ function createWindow() {
     mainWindow?.webContents.send('window:maximizedChanged', false);
     layoutViews();
     setTimeout(layoutViews, 60);
+  });
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (!cloudSync) return;
+    const auth = cloudSync.getAuthState();
+    mainWindow?.webContents.send('cloud:authChanged', auth);
+    if (auth.signedIn) {
+      mainWindow?.webContents.send('library:changed');
+    } else {
+      cloudSync.syncSilently({ minIntervalMs: 5000 }).catch(() => {});
+    }
   });
 
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -1277,10 +1291,17 @@ function registerIpc(updates) {
   ipcMain.handle('cloud:updateDisplayName', (_e, name) => cloudSync.updateDisplayName(name));
   ipcMain.handle('cloud:setR2WorkerUrl', (_e, url) => cloudSync.setR2WorkerUrl(url));
   ipcMain.handle('cloud:syncNow', async () => {
-    await cloudSync.refreshAll();
-    cloudSync.syncSubscriptions();
+    if (!cloudSync.user) {
+      await cloudSync.init();
+    } else {
+      await cloudSync.refreshAll();
+      cloudSync.syncSubscriptions();
+      cloudSync.startAutoSync();
+    }
+    const auth = cloudSync.getAuthState();
+    mainWindow?.webContents.send('cloud:authChanged', auth);
     mainWindow?.webContents.send('library:changed');
-    return cloudSync.getAuthState();
+    return auth;
   });
   ipcMain.handle('cloud:getPresence', () => cloudSync.getPresenceSnapshot());
 
@@ -1836,6 +1857,12 @@ app.whenReady().then(async () => {
   registerIpc(updates);
   createWindow();
   cloudSync.init().catch(() => {});
+  powerMonitor.on('resume', () => {
+    cloudSync?.syncSilently({ force: true, resubscribe: true }).catch(() => {});
+  });
+  app.once('before-quit', () => {
+    cloudSync?.dispose();
+  });
   if (updater) {
     const firstCheck = setTimeout(() => updates.check(), 4000);
     const periodicCheck = setInterval(() => updates.check(), 4 * 60 * 60 * 1000);
