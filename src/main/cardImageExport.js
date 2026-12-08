@@ -220,4 +220,91 @@ async function renderCardPngBuffers({ parent, editorUrl, waitForEditorReady, get
   return { rendered, failures, connectionError };
 }
 
-module.exports = { downloadCardImages, renderCardPngBuffers, writeCardImage };
+class CardPngWorker {
+  constructor({ getParent, editorUrl, waitForEditorReady, getCard, idleTimeoutMs = 90000 }) {
+    this.getParent = getParent;
+    this.editorUrl = editorUrl;
+    this.waitForEditorReady = waitForEditorReady;
+    this.getCard = getCard;
+    this.idleTimeoutMs = idleTimeoutMs;
+    this.worker = null;
+    this.loaded = false;
+    this.idleTimer = null;
+    this.busy = false;
+    this.disposed = false;
+  }
+
+  clearIdleTimer() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  scheduleIdleDestroy() {
+    this.clearIdleTimer();
+    if (this.disposed || !this.worker || this.worker.isDestroyed()) return;
+    this.idleTimer = setTimeout(() => {
+      if (!this.busy) this.destroyWorker();
+    }, this.idleTimeoutMs);
+  }
+
+  destroyWorker() {
+    this.clearIdleTimer();
+    this.loaded = false;
+    if (this.worker && !this.worker.isDestroyed()) {
+      try { this.worker.destroy(); } catch {}
+    }
+    this.worker = null;
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.destroyWorker();
+  }
+
+  async ensureLoaded() {
+    if (this.disposed) throw new Error('Renderer shutting down.');
+    this.clearIdleTimer();
+    if (!this.worker || this.worker.isDestroyed()) {
+      const parent = typeof this.getParent === 'function' ? this.getParent() : null;
+      this.worker = new BrowserWindow({
+        parent: parent && !parent.isDestroyed() ? parent : undefined,
+        show: false,
+        webPreferences: { partition: 'cardforge-download', sandbox: true, backgroundThrottling: false },
+      });
+      this.worker.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      this.loaded = false;
+    }
+    if (!this.loaded) {
+      await withTimeout(this.worker.loadURL(this.editorUrl), 'Timed out connecting to CardConjurer.');
+      await this.waitForEditorReady(this.worker.webContents);
+      this.loaded = true;
+    }
+  }
+
+  async renderOne(id, showCollectorInfo = true) {
+    this.busy = true;
+    this.clearIdleTimer();
+    try {
+      await this.ensureLoaded();
+      if (!this.worker || this.worker.isDestroyed()) throw new Error('The render window closed.');
+      const card = await this.getCard(id);
+      if (!card?.cardData) throw new Error('Saved card data is missing.');
+      const title = card.displayTitle || id;
+      const payload = JSON.stringify(JSON.stringify(card.cardData));
+      const script = `(${renderCardImage})(JSON.parse(${payload}), "png", ${Boolean(showCollectorInfo)}, ${fitNewArt})`;
+      this.loaded = false; // Discard partially loaded state if this render throws or times out.
+      const url = await withTimeout(this.worker.webContents.executeJavaScript(script), 'Timed out rendering the card.');
+      const prefix = 'data:image/png;base64,';
+      if (!url?.startsWith(prefix)) throw new Error('The PNG image could not be encoded.');
+      this.loaded = true;
+      return { id, title, buffer: Buffer.from(url.slice(prefix.length), 'base64') };
+    } finally {
+      this.busy = false;
+      this.scheduleIdleDestroy();
+    }
+  }
+}
+
+module.exports = { downloadCardImages, renderCardPngBuffers, CardPngWorker, writeCardImage };

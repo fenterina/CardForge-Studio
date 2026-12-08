@@ -105,6 +105,8 @@ contextBridge.exposeInMainWorld('cardForge', {
   exportBatchBundle: (batchId) => ipcRenderer.invoke('dialog:exportBatchBundle', batchId),
   downloadCardImages: (ids, format) => ipcRenderer.invoke('dialog:downloadCardImages', ids, format),
   getPngCacheStatus: (ids) => ipcRenderer.invoke('cards:getPngCacheStatus', ids),
+  prewarmPngs: (ids) => ipcRenderer.invoke('cards:prewarmPngs', ids),
+  prioritizePng: (cardId) => ipcRenderer.send('cards:prioritizePng', cardId),
   preparePngs: (ids) => ipcRenderer.invoke('cards:preparePngs', ids),
   copyCardImage: (cardId) => ipcRenderer.invoke('cards:copyImage', cardId),
   startCardFileDrag: (ids) => ipcRenderer.send('cards:startFileDrag', ids),
@@ -118,10 +120,20 @@ contextBridge.exposeInMainWorld('cardForge', {
     ipcRenderer.on('cards:pngProgress', listener);
     return () => ipcRenderer.removeListener('cards:pngProgress', listener);
   },
+  onPngPrewarmActive: (cb) => {
+    const listener = (_evt, payload) => cb(payload);
+    ipcRenderer.on('cards:pngPrewarmActive', listener);
+    return () => ipcRenderer.removeListener('cards:pngPrewarmActive', listener);
+  },
   onPngCacheUpdated: (cb) => {
     const listener = (_evt, payload) => cb(payload);
     ipcRenderer.on('cards:pngCacheUpdated', listener);
     return () => ipcRenderer.removeListener('cards:pngCacheUpdated', listener);
+  },
+  onFileDragEnded: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('cards:fileDragEnded', listener);
+    return () => ipcRenderer.removeListener('cards:fileDragEnded', listener);
   },
 
   // Live CardConjurer Editor bridge
