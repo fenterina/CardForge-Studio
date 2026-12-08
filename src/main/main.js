@@ -13,6 +13,7 @@ const { downloadCardImages, renderCardPngBuffers, CardPngWorker, writeCardImage 
 const { CardPngCache, makeCardPngFingerprint } = require('./cardPngCache');
 const { printTypes, printFolder, prepareDownloadDirectory } = require('./printTypes');
 const { startLocalApi, DEFAULT_PORT } = require('./localApi');
+const { EditorSessionGuard } = require('./editorSessionGuard');
 
 const TOPBAR_HEIGHT = 38;
 const BROWSER_TABS_HEIGHT = 34;
@@ -40,8 +41,9 @@ let apiServer = null;
 let editorVisible = false;
 let browserVisible = false;
 let editorReady = false;
-let activeCardId = null;
-let activeCardRevision = null;
+const editorSession = new EditorSessionGuard();
+let pendingResetSeq = null;
+let pendingReloadCardId = null;
 let editorZoomFactor = 1.0;
 let editorHistoryState = { canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 };
 
@@ -383,7 +385,7 @@ function setEditorVisible(visible) {
   if (editorVisible) {
     browserVisible = false;
     syncBrowserTabVisibility();
-    if (activeCardId) cloudSync?.setEditingCard(activeCardId);
+    if (editorSession.activeCardId) cloudSync?.setEditingCard(editorSession.activeCardId);
   } else {
     cloudSync?.setEditingCard(null);
   }
@@ -452,10 +454,26 @@ function hydrateArtSource(cardData) {
   return clone;
 }
 
+async function syncEditorLoadedCardId(cardId, loadState = 'ready') {
+  if (!editorView || editorView.webContents.isDestroyed()) return;
+  try {
+    await editorView.webContents.executeJavaScript(
+      `window.__cfLoadedCardId = ${JSON.stringify(cardId || null)}; window.__cfLoadState = ${JSON.stringify(loadState)}; true;`
+    );
+  } catch {}
+}
+
 async function captureEditorSnapshot(maxThumbWidth = 420, includeFullPng = false) {
   await waitForEditorReady();
   return editorView.webContents.executeJavaScript(`
     (async () => {
+      if (window.__cfLoadState === 'loading') {
+        return {
+          abortedLoading: true,
+          loadedCardId: window.__cfLoadedCardId ?? null,
+          loadState: 'loading',
+        };
+      }
       async function resolveBlobUrl(url, fallbackImg) {
         if (typeof url !== 'string' || !url.startsWith('blob:')) return url;
         try {
@@ -541,6 +559,8 @@ async function captureEditorSnapshot(maxThumbWidth = 420, includeFullPng = false
         fullPngDataUrl,
         showCollectorInfo: localStorage.getItem('enableCollectorInfo') !== 'false',
         title: (cleanCard.text && cleanCard.text.title && cleanCard.text.title.text) || '',
+        loadedCardId: window.__cfLoadedCardId ?? null,
+        loadState: window.__cfLoadState ?? null,
       };
     })()
   `);
@@ -565,37 +585,85 @@ async function captureEditorImage(format) {
 }
 
 async function openCardInEditor(cardId) {
-  const isCloud = Boolean(cloudSync?.hasCard(cardId));
-  const card = isCloud ? await cloudSync.getCard(cardId) : store.getCard(cardId);
-  if (!card || !card.cardData) return false;
-
-  activeCardId = card.id;
-  activeCardRevision = isCloud ? (card.revision || 1) : null;
-  setEditorVisible(true);
-  cloudSync?.setEditingCard(isCloud ? card.id : null);
-  mainWindow?.webContents.send('editor:cardChanged', {
-    cardId: card.id,
-    kind: isCloud ? 'cloud' : 'local',
-    role: isCloud ? (cloudSync.spaces.get(card.spaceId)?.role || 'viewer') : 'owner',
-    printType: card.printType,
-    title: card.displayTitle,
-    batchId: card.batchId,
-    status: card.status,
+  const loadSeq = editorSession.beginCardLoad(cardId);
+  pendingResetSeq = null;
+  pendingReloadCardId = null;
+  mainWindow?.webContents.send('editor:status', {
+    state: 'loading',
+    cardId,
+    message: 'Loading card...',
   });
-  mainWindow?.webContents.send('editor:status', { state: 'loading', message: `Loading "${card.displayTitle}"...` });
 
+  let editorMutated = false;
   try {
+    const isCloud = Boolean(cloudSync?.hasCard(cardId));
+    const card = isCloud ? await cloudSync.getCard(cardId) : store.getCard(cardId);
+    if (!editorSession.isCurrentLoad(loadSeq)) return false;
+    if (!card || !card.cardData) {
+      editorSession.failCardLoad(loadSeq, { editorMutated: false });
+      mainWindow?.webContents.send('editor:status', { state: 'error', message: 'Could not load card into editor.' });
+      return false;
+    }
+
+    setEditorVisible(true);
+    mainWindow?.webContents.send('editor:status', {
+      state: 'loading',
+      cardId: card.id,
+      message: `Loading "${card.displayTitle}"...`,
+    });
+
     await waitForEditorReady();
+    if (!editorSession.isCurrentLoad(loadSeq)) return false;
+
     const hydrated = hydrateArtSource(card.cardData);
     const payloadJson = JSON.stringify(hydrated);
+    const targetCardIdJson = JSON.stringify(card.id);
 
-    await editorView.webContents.executeJavaScript(`
+    if (!editorSession.markEditorMutated(loadSeq)) return false;
+    editorMutated = true;
+
+    const loadResult = await editorView.webContents.executeJavaScript(`
       (async () => {
         if (typeof window.__cfInstallCanvasSafety === 'function') {
           window.__cfInstallCanvasSafety();
         }
+        const targetCardId = ${targetCardIdJson};
         const loadSeq = (window.__cfLoadSeq = (window.__cfLoadSeq || 0) + 1);
+        window.__cfLoadState = 'loading';
+        window.__cfLoadedCardId = null;
         if (window.__cfHistory) window.__cfHistory.setPaused(true);
+
+        function waitForImageReady(img, timeoutMs = 4000) {
+          if (!img || typeof img !== 'object' || !img.src) return Promise.resolve();
+          if (img.complete) {
+            return typeof img.decode === 'function' ? img.decode().catch(() => {}) : Promise.resolve();
+          }
+          return new Promise((resolve) => {
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              img.removeEventListener('load', finish);
+              img.removeEventListener('error', finish);
+              resolve();
+            };
+            const timer = setTimeout(finish, timeoutMs);
+            img.addEventListener('load', finish);
+            img.addEventListener('error', finish);
+          });
+        }
+
+        function redrawAll() {
+          try {
+            if (window.cardContext) window.cardContext.setTransform(1, 0, 0, 1, 0, 0);
+            if (typeof window.drawFrames === 'function') window.drawFrames();
+            if (typeof window.drawTextBuffer === 'function') window.drawTextBuffer();
+            if (typeof window.bottomInfoEdited === 'function') window.bottomInfoEdited();
+            if (typeof window.drawCard === 'function') window.drawCard();
+          } catch {}
+        }
+
         try {
           document.querySelectorAll('input[type="file"]').forEach((el) => {
             try { el.value = ''; } catch {}
@@ -615,6 +683,7 @@ async function openCardInEditor(cardId) {
           payload.artSource = await sanitizeBlobSource(payload.artSource);
           payload.setSymbolSource = await sanitizeBlobSource(payload.setSymbolSource);
           payload.watermarkSource = await sanitizeBlobSource(payload.watermarkSource);
+          if (window.__cfLoadSeq !== loadSeq) return { stale: true };
 
           if (window.cardContext) {
             try {
@@ -645,6 +714,7 @@ async function openCardInEditor(cardId) {
           } finally {
             try { localStorage.removeItem(key); } catch {}
           }
+          if (window.__cfLoadSeq !== loadSeq) return { stale: true };
 
           if (deferredArtSource && window.card) {
             window.card.artSource = deferredArtSource;
@@ -654,37 +724,83 @@ async function openCardInEditor(cardId) {
           }
 
           await (${fitNewArt.toString()})();
+          if (window.__cfLoadSeq !== loadSeq) return { stale: true };
+
+          // Wait for artwork, symbol, watermark, frame/mask images, and fonts before marking ready
+          const frameImgs = Array.isArray(window.card?.frames)
+            ? window.card.frames.flatMap((f) => [
+                f?.image,
+                ...(Array.isArray(f?.masks) ? f.masks.map((m) => m?.image) : []),
+              ]).filter(Boolean)
+            : [];
+          const fontsReady = document.fonts?.ready
+            ? Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 1500))])
+            : Promise.resolve();
+          await Promise.all([
+            waitForImageReady(window.art, 4000),
+            waitForImageReady(window.setSymbol, 2500),
+            waitForImageReady(window.watermark, 2500),
+            ...frameImgs.map((img) => waitForImageReady(img, 3000)),
+            fontsReady,
+          ]);
+          if (window.__cfLoadSeq !== loadSeq) return { stale: true };
+
+          redrawAll();
+          if (window.__cfHistory) {
+            window.__cfHistory.setPaused(false);
+            window.__cfHistory.resetBaseline();
+          }
+          window.__cfLoadedCardId = targetCardId;
+          window.__cfLoadState = 'ready';
+
           setTimeout(() => {
-            if (window.__cfLoadSeq !== loadSeq) return;
-            try {
-              if (window.cardContext) window.cardContext.setTransform(1, 0, 0, 1, 0, 0);
-              if (typeof window.drawFrames === 'function') window.drawFrames();
-              if (typeof window.drawTextBuffer === 'function') window.drawTextBuffer();
-              if (typeof window.bottomInfoEdited === 'function') window.bottomInfoEdited();
-              if (typeof window.drawCard === 'function') window.drawCard();
-            } catch {}
-            if (window.__cfHistory) {
-              window.__cfHistory.setPaused(false);
-              window.__cfHistory.resetBaseline();
-            }
-          }, 420);
+            if (window.__cfLoadSeq !== loadSeq || window.__cfLoadedCardId !== targetCardId) return;
+            redrawAll();
+          }, 300);
+          return { stale: false, loadedCardId: targetCardId };
         } catch (err) {
-          if (window.__cfHistory) window.__cfHistory.setPaused(false);
+          if (window.__cfLoadSeq === loadSeq) {
+            window.__cfLoadedCardId = null;
+            window.__cfLoadState = 'error';
+            if (window.__cfHistory) window.__cfHistory.setPaused(false);
+          }
           throw err;
         }
-        return true;
       })()
     `);
-    broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
 
-    mainWindow?.webContents.send('editor:status', { state: 'ready', message: `Editing "${card.displayTitle}"` });
+    if (loadResult?.stale || !editorSession.finishCardLoad(loadSeq, {
+      cardId: card.id,
+      revision: isCloud ? (card.revision || 1) : null,
+    })) {
+      return false;
+    }
+
+    cloudSync?.setEditingCard(isCloud ? card.id : null);
+    mainWindow?.webContents.send('editor:cardChanged', {
+      cardId: card.id,
+      kind: isCloud ? 'cloud' : 'local',
+      role: isCloud ? (cloudSync.spaces.get(card.spaceId)?.role || 'viewer') : 'owner',
+      printType: card.printType,
+      title: card.displayTitle,
+      batchId: card.batchId,
+      status: card.status,
+    });
+    broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
+    mainWindow?.webContents.send('editor:status', {
+      state: 'ready',
+      cardId: card.id,
+      message: `Editing "${card.displayTitle}"`,
+    });
 
     // Auto-generate thumbnail if missing after frame images settle
     if (!card.hasThumb && (!isCloud || cloudSync.canEditSpace(card.spaceId))) {
       setTimeout(async () => {
-        if (activeCardId !== card.id) return;
+        if (!editorSession.canCaptureAutoThumb(card.id, loadSeq)) return;
         try {
           const snap = await captureEditorSnapshot(420);
+          if (!editorSession.canCaptureAutoThumb(card.id, loadSeq)) return;
+          if (snap?.abortedLoading || snap?.loadedCardId !== card.id) return;
           if (snap.thumbDataUrl) {
             if (isCloud) {
               await cloudSync.updateCard(card.id, { thumbDataUrl: snap.thumbDataUrl }, { force: true });
@@ -700,7 +816,13 @@ async function openCardInEditor(cardId) {
     }
     return true;
   } catch (err) {
-    mainWindow?.webContents.send('editor:status', { state: 'error', message: err.message });
+    if (editorSession.failCardLoad(loadSeq, { editorMutated })) {
+      if (editorMutated) {
+        cloudSync?.setEditingCard(null);
+        mainWindow?.webContents.send('editor:cardChanged', { cardId: null, title: 'New Unsaved Card' });
+      }
+      mainWindow?.webContents.send('editor:status', { state: 'error', message: err.message });
+    }
     return false;
   }
 }
@@ -1107,10 +1229,32 @@ function createWindow() {
     broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
     editorView.webContents.executeJavaScript(EDITOR_HISTORY_SCRIPT).catch(() => {});
 
-    mainWindow?.webContents.send('editor:status', { state: 'ready', message: 'CardConjurer engine ready' });
+    if (editorSession.isLoadingCard()) {
+      // A specific card load is awaiting waitForEditorReady(); let openCardInEditor emit ready.
+    } else if (editorSession.isResetting()) {
+      const resetSeq = pendingResetSeq;
+      const reloadId = resetSeq === editorSession.loadSeq ? pendingReloadCardId : null;
+      pendingResetSeq = null;
+      pendingReloadCardId = null;
+      if (reloadId) {
+        openCardInEditor(reloadId).catch(() => {});
+      } else {
+        editorSession.finishReset(resetSeq);
+        mainWindow?.webContents.send('editor:status', { state: 'ready', message: 'CardConjurer engine ready' });
+      }
+    } else {
+      mainWindow?.webContents.send('editor:status', { state: 'ready', message: 'CardConjurer engine ready' });
+    }
   });
 
   editorView.webContents.on('did-fail-load', (_e, code, desc) => {
+    if (editorSession.isResetting()) {
+      pendingResetSeq = null;
+      pendingReloadCardId = null;
+      editorSession.failReset();
+      cloudSync?.setEditingCard(null);
+      mainWindow?.webContents.send('editor:cardChanged', { cardId: null, title: 'New Unsaved Card' });
+    }
     mainWindow?.webContents.send('editor:status', {
       state: 'error',
       message: `Editor failed to load (${code}: ${desc})`,
@@ -1167,8 +1311,9 @@ function registerIpc(updates) {
       downloadDirectory: settings.downloadDirectory || '',
       libraryFilters: settings.libraryFilters,
       apiUrl: `http://127.0.0.1:${apiPort}`,
-      activeCardId,
+      activeCardId: editorSession.activeCardId,
       editorReady,
+      editorLoading: editorSession.isLoading(),
     };
   });
 
@@ -1435,10 +1580,9 @@ function registerIpc(updates) {
     if (Array.isArray(res?.removedCardIds) && res.removedCardIds.length) {
       pngCache?.remove(res.removedCardIds);
     }
-    if (activeCardId && Array.isArray(res?.removedCardIds) && res.removedCardIds.includes(activeCardId)) {
-      activeCardId = null;
-      activeCardRevision = null;
+    if (editorSession.clearActiveCardIfIncluded(res?.removedCardIds)) {
       cloudSync?.setEditingCard(null);
+      syncEditorLoadedCardId(null, 'ready');
       mainWindow?.webContents.send('editor:cardChanged', { cardId: null });
     }
     return res;
@@ -1503,12 +1647,14 @@ function registerIpc(updates) {
           const movedLocalIds = localCards.map((c) => c.id);
           store.deleteCards(movedLocalIds);
           pngCache?.remove(movedLocalIds);
-          if (activeCardId && movedLocalIds.includes(activeCardId)) {
-            const idx = movedLocalIds.indexOf(activeCardId);
-            activeCardId = uploaded.cardIds?.[idx] || null;
-            activeCardRevision = activeCardId ? 1 : null;
-            cloudSync.setEditingCard(activeCardId);
-            mainWindow?.webContents.send('editor:cardChanged', { cardId: activeCardId });
+          if (editorSession.activeCardId && movedLocalIds.includes(editorSession.activeCardId)) {
+            const oldId = editorSession.activeCardId;
+            const idx = movedLocalIds.indexOf(oldId);
+            const nextId = uploaded.cardIds?.[idx] || null;
+            editorSession.remapActiveCard(oldId, nextId, nextId ? 1 : null);
+            syncEditorLoadedCardId(nextId, 'ready');
+            cloudSync.setEditingCard(nextId);
+            mainWindow?.webContents.send('editor:cardChanged', { cardId: nextId });
           }
           totalMoved += uploaded.count || 0;
           if (uploaded.batchName) batchName = uploaded.batchName;
@@ -1568,10 +1714,9 @@ function registerIpc(updates) {
       count += res.count || 0;
     }
     pngCache?.remove(ids);
-    if (ids.includes(activeCardId)) {
-      activeCardId = null;
-      activeCardRevision = null;
+    if (editorSession.clearActiveCardIfIncluded(ids)) {
       cloudSync?.setEditingCard(null);
+      syncEditorLoadedCardId(null, 'ready');
       mainWindow?.webContents.send('editor:cardChanged', { cardId: null });
     }
     return { count };
@@ -2059,8 +2204,8 @@ function registerIpc(updates) {
   });
 
   async function saveCurrentCard(opts) {
-    const targetId = opts.cardId || activeCardId;
-    const initialActiveId = activeCardId;
+    const saveCtx = editorSession.assertCanSave(opts.cardId || null);
+    const { targetId, initialActiveId, initialLoadSeq } = saveCtx;
     const isCloudTarget = Boolean(
       (targetId && cloudSync?.hasCard(targetId)) ||
       (!targetId && opts.batchId && cloudSync?.hasBatch(opts.batchId))
@@ -2090,10 +2235,22 @@ function registerIpc(updates) {
       });
       printType = printTypes.some((t) => t.id === picked) ? picked : null;
       if (!printType) return null;
+      // Re-verify editor did not start loading or switch cards while dialog was open
+      const afterDialogCtx = editorSession.assertCanSave(opts.cardId || null);
+      if (afterDialogCtx.initialLoadSeq !== initialLoadSeq || afterDialogCtx.initialActiveId !== initialActiveId) {
+        throw new Error('The active card changed while saving. Try saving again.');
+      }
     }
     const snap = await captureEditorSnapshot(420, true);
+    editorSession.assertSnapshotMatches({
+      targetId,
+      initialActiveId,
+      initialLoadSeq,
+      snapshotLoadedCardId: snap?.loadedCardId,
+      snapshotLoadState: snap?.loadState,
+    });
     const current = findTarget();
-    if (initialActiveId !== activeCardId || (targetId && !current)) {
+    if (targetId && !current) {
       throw new Error('The active card changed. Try saving again.');
     }
     let saved;
@@ -2108,7 +2265,7 @@ function registerIpc(updates) {
           ...(opts.status ? { status: opts.status } : {}),
         };
         try {
-          saved = await cloudSync.updateCard(targetId, patch, { expectedRevision: activeCardRevision });
+          saved = await cloudSync.updateCard(targetId, patch, { expectedRevision: editorSession.activeCardRevision });
         } catch (err) {
           if (err.code === 'CARD_CONFLICT' && mainWindow) {
             const picked = await showCustomDialog({
@@ -2125,7 +2282,7 @@ function registerIpc(updates) {
             throw err;
           }
         }
-        activeCardRevision = saved.revision;
+        editorSession.bindSavedCard(saved.id, saved.revision);
       } else {
         saved = await cloudSync.createCard({
           printType,
@@ -2135,8 +2292,7 @@ function registerIpc(updates) {
           thumbDataUrl: snap.thumbDataUrl,
           status: opts.status || 'draft',
         });
-        activeCardId = saved.id;
-        activeCardRevision = saved.revision;
+        editorSession.bindSavedCard(saved.id, saved.revision);
         cloudSync.setEditingCard(saved.id);
       }
     } else if (current) {
@@ -2148,6 +2304,7 @@ function registerIpc(updates) {
         ...(opts.batchId ? { batchId: opts.batchId } : {}),
         ...(opts.status ? { status: opts.status } : {}),
       });
+      editorSession.bindSavedCard(saved.id, null);
     } else {
       saved = store.createCard({
         printType,
@@ -2157,9 +2314,9 @@ function registerIpc(updates) {
         thumbDataUrl: snap.thumbDataUrl,
         status: opts.status || 'draft',
       });
-      activeCardId = saved.id;
-      activeCardRevision = null;
+      editorSession.bindSavedCard(saved.id, null);
     }
+    await syncEditorLoadedCardId(saved.id, 'ready');
     if (pngCache && typeof snap.fullPngDataUrl === 'string' && snap.fullPngDataUrl.startsWith('data:image/png;base64,')) {
       try {
         const pngBuffer = Buffer.from(snap.fullPngDataUrl.slice('data:image/png;base64,'.length), 'base64');
@@ -2189,7 +2346,8 @@ function registerIpc(updates) {
   }
 
   async function exportEditorImage(format) {
-    const id = activeCardId;
+    const saveCtx = editorSession.assertCanSave();
+    const id = saveCtx.targetId;
     const findCard = () => (cloudSync?.hasCard(id) ? cloudSync.cards.get(id) : store.readIndex().cards.find((card) => card.id === id));
     if (!printFolder(findCard()?.printType)) {
       throw new Error('Save the card to a batch and choose its print type in the library before downloading.');
@@ -2199,7 +2357,9 @@ function registerIpc(updates) {
     const { title, dataUrl } = await captureEditorImage(format);
     const card = findCard();
     const folder = printFolder(card?.printType);
-    if (activeCardId !== id || !folder) throw new Error('The active card or print type changed. Try exporting again.');
+    if (editorSession.isLoading() || !editorSession.isCurrentLoad(saveCtx.initialLoadSeq) || editorSession.activeCardId !== id || !folder) {
+      throw new Error('The active card or print type changed. Try exporting again.');
+    }
     const prefix = `data:image/${format};base64,`;
     if (!dataUrl?.startsWith(prefix)) throw new Error('The editor could not encode the card image.');
     const filePath = await writeCardImage(path.join(directory, folder), getDisplayTitle({ ...card, title }), format === 'jpeg' ? 'jpg' : 'png',
@@ -2229,18 +2389,27 @@ function registerIpc(updates) {
   });
 
   ipcMain.handle('editor:reload', () => {
+    const reloadId = editorSession.activeCardId;
+    pendingReloadCardId = reloadId;
+    pendingResetSeq = editorSession.beginReset({ preserveActiveOnReload: Boolean(reloadId) });
     broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
+    mainWindow?.webContents.send('editor:status', {
+      state: 'loading',
+      cardId: reloadId || null,
+      message: reloadId ? 'Reloading editor & restoring card...' : 'Reloading editor...',
+    });
     editorView?.webContents.reload();
     return true;
   });
 
   ipcMain.handle('editor:resetBlank', () => {
-    activeCardId = null;
-    activeCardRevision = null;
+    pendingReloadCardId = null;
+    pendingResetSeq = editorSession.beginReset();
     cloudSync?.setEditingCard(null);
     broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
-    editorView?.webContents.loadURL(CARDCONJURER_URL);
     mainWindow?.webContents.send('editor:cardChanged', { cardId: null, title: 'New Unsaved Card' });
+    mainWindow?.webContents.send('editor:status', { state: 'loading', message: 'Resetting editor...' });
+    editorView?.webContents.loadURL(CARDCONJURER_URL);
     return true;
   });
 

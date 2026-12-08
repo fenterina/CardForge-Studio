@@ -21,6 +21,8 @@ const state = {
   activeBrowserTabId: null,
   currentBrowserUrl: 'https://www.google.com/',
   activeCardId: null,
+  editorLoading: false,
+  editorSaving: false,
   appInfo: null,
   cloudAuth: { signedIn: false, connected: false, user: null, r2WorkerUrl: '', mediaProvider: 'Supabase Storage' },
   presenceByCard: {},
@@ -43,6 +45,7 @@ const els = {
   editorActions: document.getElementById('editor-actions'),
   btnEditorUndo: document.getElementById('btn-editor-undo'),
   btnEditorRedo: document.getElementById('btn-editor-redo'),
+  btnEditorSave: document.getElementById('btn-editor-save'),
   batchMenu: document.getElementById('batch-menu'),
   spaceMenu: document.getElementById('space-menu'),
   btnWinMin: document.getElementById('btn-win-min'),
@@ -1112,11 +1115,43 @@ function batchOptions() {
     });
 }
 
+function updateEditorSaveButton() {
+  const btn = els.btnEditorSave;
+  if (!btn) return;
+  const busy = state.editorLoading || state.editorSaving;
+  btn.disabled = busy;
+  btn.setAttribute('aria-busy', String(busy));
+  const label = btn.querySelector('span');
+  if (label) {
+    label.textContent = state.editorLoading
+      ? 'Loading…'
+      : state.editorSaving
+        ? 'Saving…'
+        : 'Save to Batch';
+  }
+}
+
+function setEditorLoading(loading) {
+  state.editorLoading = Boolean(loading);
+  updateEditorSaveButton();
+}
+
+let openCardRequestSeq = 0;
 async function openCard(cardId) {
+  const reqSeq = ++openCardRequestSeq;
+  setEditorLoading(true);
   await switchView('editor');
-  const ok = await api.openCardInEditor(cardId);
-  if (!ok) {
-    showToast('Could not load card into editor.');
+  try {
+    const ok = await api.openCardInEditor(cardId);
+    if (reqSeq === openCardRequestSeq && !ok) {
+      setEditorLoading(false);
+      showToast('Could not load card into editor.');
+    }
+  } catch (err) {
+    if (reqSeq === openCardRequestSeq) {
+      setEditorLoading(false);
+      showToast(`Could not load card: ${err.message}`, 4000);
+    }
   }
 }
 
@@ -2837,15 +2872,27 @@ document.getElementById('btn-pick-art').addEventListener('click', async () => {
 });
 
 // Editor toolbar actions
-document.getElementById('btn-editor-save').addEventListener('click', async () => {
+async function triggerEditorSave() {
+  if (state.editorLoading) {
+    showToast('Card is still loading — wait a moment before saving.', 2600);
+    return;
+  }
+  if (state.editorSaving) return;
+  state.editorSaving = true;
+  updateEditorSaveButton();
   try {
     const targetBatch = state.selectedBatchId === 'all' ? state.batches[0]?.id : state.selectedBatchId;
     const saved = await api.saveFromEditor(state.activeCardId ? {} : { batchId: targetBatch });
     if (saved) showToast(`Saved "${saved.displayTitle}" to library`);
   } catch (err) {
-    showToast(`Save failed: ${err.message}`);
+    showToast(`Save failed: ${err.message}`, 4000);
+  } finally {
+    state.editorSaving = false;
+    updateEditorSaveButton();
   }
-});
+}
+
+els.btnEditorSave?.addEventListener('click', triggerEditorSave);
 
 async function triggerEditorUndo() {
   try {
@@ -2868,8 +2915,14 @@ async function triggerEditorRedo() {
 els.btnEditorUndo?.addEventListener('click', triggerEditorUndo);
 els.btnEditorRedo?.addEventListener('click', triggerEditorRedo);
 
-document.getElementById('btn-editor-reload').addEventListener('click', () => api.reloadEditor());
-document.getElementById('btn-editor-blank').addEventListener('click', () => api.resetEditorBlank());
+document.getElementById('btn-editor-reload').addEventListener('click', () => {
+  setEditorLoading(true);
+  api.reloadEditor();
+});
+document.getElementById('btn-editor-blank').addEventListener('click', () => {
+  setEditorLoading(true);
+  api.resetEditorBlank();
+});
 
 // Form submissions
 els.formNewCard.addEventListener('submit', async (e) => {
@@ -3025,7 +3078,7 @@ document.addEventListener('keydown', (e) => {
     const key = e.key.toLowerCase();
     if (key === 's') {
       e.preventDefault();
-      document.getElementById('btn-editor-save').click();
+      triggerEditorSave();
     } else if (key === 'z' && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       triggerEditorUndo();
@@ -3064,14 +3117,19 @@ api.onEditorCardChanged(({ cardId, title }) => {
 });
 
 api.onEditorStatus(({ state: statusState, message }) => {
-  if (statusState === 'error' && message) {
-    showToast(message, 4000);
+  if (statusState === 'loading') {
+    setEditorLoading(true);
+  } else if (statusState === 'ready') {
+    setEditorLoading(false);
+  } else if (statusState === 'error') {
+    setEditorLoading(false);
+    if (message) showToast(message, 4000);
   }
 });
 
 api.onEditorSaveShortcut(() => {
   if (state.view === 'editor') {
-    document.getElementById('btn-editor-save').click();
+    triggerEditorSave();
   }
 });
 
