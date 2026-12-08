@@ -1025,7 +1025,6 @@ function printPicker(card) {
   return `
     <button class="print-badge" type="button" popovertarget="${menuId}" aria-haspopup="menu"
         data-type="${current.id}" aria-label="Print type for ${title}, ${current.label}" title="Print type · ${current.label}">
-      <svg aria-hidden="true"><use href="#icon-print-${current.id || 'unassigned'}"></use></svg>
       <span>${current.id ? current.badge : 'Type'}</span>
     </button>
     <div id="${menuId}" class="library-popover print-menu" popover role="menu" aria-label="Print type for ${title}">
@@ -2141,7 +2140,6 @@ els.cardsGrid.addEventListener('click', async (e) => {
     badge.dataset.type = value;
     badge.title = `Print type · ${label}`;
     badge.setAttribute('aria-label', `Print type for ${card.displayTitle}, ${label}`);
-    badge.querySelector('use').setAttribute('href', `#icon-print-${value || 'unassigned'}`);
     badge.querySelector('span').textContent = type?.badge || 'Type';
     for (const item of tile.querySelectorAll('[role="menuitemradio"]')) {
       item.setAttribute('aria-checked', String(item.dataset.type === value));

@@ -1529,9 +1529,10 @@ textarea:focus-visible {
   z-index: 2;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px 0 6px;
+  justify-content: center;
+  min-width: 26px;
+  height: 23px;
+  padding: 0 8px;
   border: 1px solid var(--type-edge);
   border-radius: 999px;
   background: var(--type-bg);
