@@ -36,14 +36,14 @@ test('assigning, changing and clearing a legacy card type only changes its index
 test('the download destination is reusable and preserves files and preferences', async (t) => {
   const store = new LibraryStore(temporaryDirectory(t));
   const dir = temporaryDirectory(t);
-  assert.equal(printFolder('front-back'), 'Front-Back');
+  assert.equal(printFolder('front-back'), 'Standard');
   assert.equal(printFolder('unknown'), undefined);
   await prepareDownloadDirectory(dir);
   const existing = path.join(dir, 'Front', 'existing.png');
   fs.writeFileSync(existing, 'existing');
   fs.rmdirSync(path.join(dir, 'Holo'));
   await prepareDownloadDirectory(dir);
-  assert.deepEqual(fs.readdirSync(dir).sort(), ['Front', 'Front-Back', 'Holo']);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['Front', 'Holo', 'Standard']);
   assert.equal(fs.readFileSync(existing, 'utf8'), 'existing');
   fs.writeFileSync(store.settingsFilePath(), '{"editorZoom":1.4,"custom":[1]}');
   store.saveSettings({ downloadDirectory: dir });

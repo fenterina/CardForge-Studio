@@ -975,7 +975,7 @@ async function prepareCardPngs(ids, { silent = false, showSelectionProgress = fa
       } else if (res?.failures?.length) {
         showToast(`Prepared ${readyCount} PNG${readyCount === 1 ? '' : 's'} (${res.failures.length} failed).`, 5000);
       } else if (readyCount === 1) {
-        showToast('Full-res PNG ready — drag the green "Drag PNG" pill straight onto Canva!', 3800);
+        showToast('Full-res PNG ready — drag the card or "Drag PNG" pill straight onto Canva!', 3800);
       } else if (readyCount > 1) {
         showToast(`${readyCount} full-res PNGs ready — drag "Drag ${readyCount} PNGs → Canva" straight onto Canva!`, 4500);
       }
@@ -1111,18 +1111,20 @@ function renderCards() {
       const isSelected = state.selectedCards.has(card.id);
       return `
         <article class="card-tile${state.selectionMode && isSelected ? ' is-selected' : ''}" draggable="true" data-card-id="${escapeHtml(card.id)}">
-          ${presenceHtml}
-          ${dragPngPill(card)}
-          ${printPicker(card)}
+          <div class="card-media">
+            ${presenceHtml}
+            ${dragPngPill(card)}
+            ${printPicker(card)}
+            <button class="card-thumb-btn" data-action="open" data-card-id="${escapeHtml(card.id)}" title="Open in Card Editor">
+              ${thumbHtml}
+              <div class="thumb-hover-cta">
+                <span class="thumb-hover-badge">${isViewer ? 'View in Studio' : 'Edit in Studio'}</span>
+              </div>
+            </button>
+          </div>
           <label class="card-pick">
             <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${title}" ${isSelected ? 'checked' : ''} />
           </label>
-          <button class="card-thumb-btn" data-action="open" data-card-id="${escapeHtml(card.id)}" title="Open in Card Editor">
-            ${thumbHtml}
-            <div class="thumb-hover-cta">
-              <span class="thumb-hover-badge">${isViewer ? 'View in Studio' : 'Edit in Studio'}</span>
-            </div>
-          </button>
 
           <div class="card-meta">
             <div class="card-title-row">
@@ -1780,7 +1782,7 @@ els.cardsGrid.addEventListener('dragstart', (e) => {
 });
 els.cardsGrid.addEventListener('dragend', (e) => {
   if (draggedCards?.uncachedFallback && e.dataTransfer?.dropEffect === 'none') {
-    showToast('Rendering full-res PNG — wait a moment for the green "Drag PNG" badge, then drag straight onto Canva!', 4200);
+    showToast('Rendering full-res PNG — wait a moment for "Drag PNG" to be ready, then drag straight onto Canva!', 4200);
   }
   endCardDrag();
 });
@@ -2202,7 +2204,7 @@ els.cardsGrid.addEventListener('click', async (e) => {
     const cardId = dragPill.dataset.dragPng;
     if (!cardId) return;
     if (state.cachedPngIds.has(cardId)) {
-      showToast('Grab and drag this green "Drag PNG" pill straight onto your Canva page!', 3200);
+      showToast('Grab and drag this card or the "Drag PNG" pill straight onto your Canva page!', 3200);
     } else {
       await prepareCardPngs([cardId]);
     }

@@ -3,7 +3,7 @@ const path = require('node:path');
 
 const printTypes = [
   { id: 'holo', badge: 'H', label: 'Holo', folder: 'Holo' },
-  { id: 'front-back', badge: 'F/B', label: 'Front and back', folder: 'Front-Back' },
+  { id: 'front-back', badge: 'S', label: 'Standard', folder: 'Standard' },
   { id: 'front', badge: 'F', label: 'Front', folder: 'Front' },
 ];
 

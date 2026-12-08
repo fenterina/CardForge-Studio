@@ -1405,49 +1405,55 @@ textarea:focus-visible {
 .is-selecting .card-tile:hover { transform: none; }
 .card-pick { display: none; }
 
+.card-media {
+  position: relative;
+  width: 100%;
+}
+
 .drag-png-pill {
   position: absolute;
-  top: 7px;
-  left: 7px;
+  bottom: 8px;
+  left: 8px;
   z-index: 3;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   height: 24px;
-  padding: 0 8px 0 6px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 7px;
-  background: rgba(18, 18, 22, 0.88);
-  color: #e4e4ea;
+  padding: 0 9px 0 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(14, 14, 18, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #dcdce2;
   font-size: 11px;
   line-height: 15px;
-  font-weight: 600;
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
   cursor: pointer;
   opacity: 0;
-  transition: opacity 140ms var(--ease-smooth), border-color 140ms var(--ease-smooth), background 140ms var(--ease-smooth), color 140ms var(--ease-smooth);
-}
-
-.card-tile:has(.presence-pill) .drag-png-pill {
-  top: 36px;
+  transform: translateY(2px);
+  transition: opacity 150ms var(--ease-smooth), transform 150ms var(--ease-smooth), border-color 140ms var(--ease-smooth), background 140ms var(--ease-smooth), color 140ms var(--ease-smooth);
 }
 
 .card-tile:hover .drag-png-pill,
 .card-tile:focus-within .drag-png-pill,
 .drag-png-pill.is-preparing {
   opacity: 1;
+  transform: translateY(0);
 }
 
 .drag-png-pill:hover {
-  border-color: var(--accent-hover);
-  color: #fff;
-  background: rgba(24, 24, 30, 0.96);
+  border-color: rgba(255, 255, 255, 0.34);
+  color: #ffffff;
+  background: rgba(24, 24, 30, 0.92);
 }
 
 .drag-png-pill.is-ready {
-  border-color: rgba(74, 222, 128, 0.55);
-  background: rgba(16, 40, 28, 0.92);
-  color: #bbf7d0;
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(16, 16, 20, 0.84);
+  color: #f4f4f6;
   cursor: grab;
 }
 
@@ -1456,34 +1462,55 @@ textarea:focus-visible {
 }
 
 .drag-png-pill.is-ready:hover {
-  border-color: #4ade80;
-  background: rgba(20, 56, 38, 0.96);
-  color: #ecfdf5;
+  border-color: #ffffff;
+  background: rgba(245, 245, 247, 0.96);
+  color: #111114;
 }
 
 .drag-png-pill.is-preparing {
-  border-color: rgba(167, 139, 250, 0.55);
-  color: #ddd6fe;
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(16, 16, 20, 0.84);
+  color: #c4c4cc;
   cursor: wait;
 }
 
-.drag-pill-icon {
-  width: 14px;
-  height: 14px;
+.drag-png-pill.is-preparing .drag-pill-icon {
+  display: none;
+}
+
+.drag-png-pill.is-preparing::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.24);
+  border-top-color: #e4e4ea;
+  animation: cf-spin 700ms linear infinite;
   flex-shrink: 0;
 }
 
+@keyframes cf-spin {
+  to { transform: rotate(360deg); }
+}
+
+.drag-pill-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
 .drag-canva-btn.is-ready {
-  border-color: rgba(74, 222, 128, 0.55);
-  background: rgba(20, 56, 38, 0.72);
-  color: #bbf7d0;
+  border-color: rgba(255, 255, 255, 0.82);
+  background: #f2f2f5;
+  color: #111114;
   cursor: grab;
 }
 
 .drag-canva-btn.is-ready:hover:not(:disabled) {
-  border-color: #4ade80;
-  background: rgba(22, 72, 47, 0.9);
-  color: #ecfdf5;
+  border-color: #ffffff;
+  background: #ffffff;
+  color: #09090b;
 }
 
 .drag-canva-btn.is-ready:active {
@@ -1497,43 +1524,58 @@ textarea:focus-visible {
 
 .print-badge {
   position: absolute;
-  top: 7px;
-  right: 7px;
+  top: 8px;
+  right: 8px;
   z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: 24px;
-  padding: 0 7px;
+  padding: 0 8px 0 6px;
   border: 1px solid var(--type-edge);
-  border-radius: 7px;
+  border-radius: 999px;
   background: var(--type-bg);
   color: var(--type-ink);
   font-size: 11px;
   line-height: 15px;
-  font-weight: 650;
-  box-shadow: 0 1px 5px #0009;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  box-shadow: var(--type-shadow, 0 2px 6px rgba(0, 0, 0, 0.45));
   cursor: pointer;
+  transition: transform 140ms var(--ease-smooth), filter 140ms var(--ease-smooth), border-color 140ms var(--ease-smooth);
 }
 .print-badge, .print-menu button {
-  --type-edge: #46464f;
-  --type-bg: #1f1f24;
-  --type-ink: #ececef;
+  --type-edge: rgba(255, 255, 255, 0.16);
+  --type-bg: rgba(20, 20, 24, 0.84);
+  --type-ink: #e4e4ea;
+  --type-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
 }
 :is(.print-badge, .print-menu button)[data-type="holo"] {
-  --type-edge: #956eae; --type-bg: #3b2948; --type-ink: #eed2ff;
+  --type-edge: rgba(255, 255, 255, 0.68);
+  --type-bg: linear-gradient(128deg, #b8f1e6 0%, #c5e3fb 24%, #ecd4f4 48%, #f8d7e4 64%, #cde9f6 82%, #e6f5f1 100%);
+  --type-ink: #181e2c;
+  --type-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78), 0 2px 8px rgba(0, 0, 0, 0.48);
 }
 :is(.print-badge, .print-menu button)[data-type="front-back"] {
-  --type-edge: #558d82; --type-bg: #1c3835; --type-ink: #bbefdf;
+  --type-edge: #d4a934;
+  --type-bg: linear-gradient(180deg, #f5d873 0%, #e4bc47 100%);
+  --type-ink: #241b04;
+  --type-shadow: inset 0 1px 0 rgba(255, 250, 224, 0.65), 0 2px 7px rgba(0, 0, 0, 0.45);
 }
 :is(.print-badge, .print-menu button)[data-type="front"] {
-  --type-edge: #628abd; --type-bg: #243850; --type-ink: #c9e1ff;
+  --type-edge: #d4d4dc;
+  --type-bg: linear-gradient(180deg, #fbfbfc 0%, #e9e9ee 100%);
+  --type-ink: #16161a;
+  --type-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 2px 7px rgba(0, 0, 0, 0.45);
 }
 .print-badge svg, .type-check {
-  width: 14px; height: 14px; fill: none; stroke: currentColor;
-  stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round;
+  width: 13px; height: 13px; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round;
 }
-.print-badge:hover, .card-tile:has(.print-menu:popover-open) .print-badge { border-color: var(--type-ink); }
+.print-badge:hover, .card-tile:has(.print-menu:popover-open) .print-badge {
+  filter: brightness(1.04);
+  transform: translateY(-0.5px);
+}
 .print-menu { width: 204px; }
 .print-menu-label { padding: 3px 8px 7px; color: var(--text-secondary); font-size: 11.5px; font-weight: 600; }
 .print-menu button {
@@ -1558,17 +1600,18 @@ textarea:focus-visible {
   display: grid;
   place-items: center;
   height: 22px;
-  border-radius: 5px;
+  border-radius: 6px;
+  border: 1px solid var(--type-edge);
   color: var(--type-ink);
   background: var(--type-bg);
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 10.5px;
+  font-weight: 700;
   letter-spacing: .02em;
 }
 .type-check { visibility: hidden; color: var(--accent-text); }
 .print-menu button[aria-checked="true"] .type-check { visibility: visible; }
 .print-menu button[data-type=""] { color: var(--text-secondary); }
-.print-menu button[data-type=""] .type-code { background: transparent; }
+.print-menu button[data-type=""] .type-code { background: transparent; border-color: transparent; }
 
 .is-selecting .card-pick {
   display: block;
