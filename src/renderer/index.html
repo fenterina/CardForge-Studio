@@ -60,7 +60,24 @@
   <header class="topbar">
     <div class="topbar-left">
       <div class="brand">
-        <img class="brand-mark" src="../../assets/icon.png" alt="" aria-hidden="true" draggable="false" />
+        <svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="cf-brand-silver" x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#f4f4f7" />
+              <stop offset="55%" stop-color="#b8bcc6" />
+              <stop offset="100%" stop-color="#e2e4ea" />
+            </linearGradient>
+          </defs>
+          <!-- Tilted back card -->
+          <g transform="rotate(11 14 13)">
+            <rect x="8.2" y="4.2" width="11.6" height="16.2" rx="2.1" fill="#17171c" stroke="url(#cf-brand-silver)" stroke-width="1.35" opacity="0.82" />
+          </g>
+          <!-- Upright front card -->
+          <rect x="3.4" y="2.6" width="12.6" height="17.8" rx="2.2" fill="#16161b" stroke="url(#cf-brand-silver)" stroke-width="1.5" />
+          <rect x="5.3" y="4.5" width="8.8" height="14" rx="1.1" stroke="url(#cf-brand-silver)" stroke-width="0.65" opacity="0.45" />
+          <!-- 4-point star -->
+          <path d="M9.7 7.3C9.9 10.2 10.7 11.1 13.5 11.5C10.7 11.9 9.9 12.8 9.7 15.7C9.5 12.8 8.7 11.9 5.9 11.5C8.7 11.1 9.5 10.2 9.7 7.3Z" fill="#f7f7fa" />
+        </svg>
         <span class="brand-name">CardForge Studio</span>
       </div>
 

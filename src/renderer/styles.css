@@ -240,10 +240,8 @@ textarea:focus-visible {
 }
 
 .brand-mark {
-  width: 21px;
-  height: 21px;
-  border-radius: 5px;
-  object-fit: contain;
+  width: 20px;
+  height: 20px;
   display: block;
   flex-shrink: 0;
 }
