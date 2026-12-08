@@ -1244,7 +1244,7 @@ class CloudSyncService {
     }));
   }
 
-  listCards({ spaceId = null, batchId = null, search = '', style = '', status = '', sort = 'updated-desc' } = {}) {
+  listCards({ spaceId = null, batchId = null, search = '', style = '', status = '', printType = '', sort = 'updated-desc' } = {}) {
     if (this.offline || !this.hasLiveSynced) return [];
     const q = String(search || '').trim().toLowerCase();
     const presence = this.getPresenceSnapshot();
@@ -1254,6 +1254,11 @@ class CloudSyncService {
         if (batchId && batchId !== 'all' && c.batchId !== batchId) return false;
         if (style && style !== 'all' && c.style !== style) return false;
         if (status && status !== 'all' && c.status !== status) return false;
+        if (printType === 'unassigned') {
+          if (c.printType) return false;
+        } else if (printType && printType !== 'all' && c.printType !== printType) {
+          return false;
+        }
         if (q) {
           const hay = `${c.displayTitle} ${c.title} ${c.type || ''} ${c.notes || ''} ${c.customer || ''}`.toLowerCase();
           if (!hay.includes(q)) return false;

@@ -52,3 +52,18 @@ test('the download destination is reusable and preserves files and preferences',
   assert.throws(() => store.saveSettings({ downloadDirectory: dir }));
   assert.equal(fs.readFileSync(store.settingsFilePath(), 'utf8'), 'damaged');
 });
+
+test('listCards filters cleanly by printType including holo, standard (front-back), front, and unassigned', (t) => {
+  const store = new LibraryStore(temporaryDirectory(t));
+  const batch = store.createBatch({ name: 'Mix' });
+  const h = store.createCard({ batchId: batch.id, title: 'Holo Card', printType: 'holo' });
+  const s = store.createCard({ batchId: batch.id, title: 'Standard Card', printType: 'front-back' });
+  const f = store.createCard({ batchId: batch.id, title: 'Front Card', printType: 'front' });
+  const u = store.createCard({ batchId: batch.id, title: 'Unassigned Card' });
+
+  assert.deepEqual(store.listCards({ batchId: batch.id, printType: 'holo' }).map((c) => c.id), [h.id]);
+  assert.deepEqual(store.listCards({ batchId: batch.id, printType: 'front-back' }).map((c) => c.id), [s.id]);
+  assert.deepEqual(store.listCards({ batchId: batch.id, printType: 'front' }).map((c) => c.id), [f.id]);
+  assert.deepEqual(store.listCards({ batchId: batch.id, printType: 'unassigned' }).map((c) => c.id), [u.id]);
+  assert.equal(store.listCards({ batchId: batch.id, printType: 'all' }).length, 4);
+});

@@ -1765,8 +1765,8 @@ function registerIpc(updates) {
   }
 
   ipcMain.handle('settings:chooseDownloadDirectory', chooseDownloadDirectory);
-  ipcMain.handle('settings:saveLibraryFilters', (_e, { style, status, sort }) => {
-    store.saveSettings({ libraryFilters: { style, status, sort } });
+  ipcMain.handle('settings:saveLibraryFilters', (_e, { style, status, printType, sort }) => {
+    store.saveSettings({ libraryFilters: { style, status, printType, sort } });
   });
   ipcMain.handle('settings:getPngCacheStats', () => pngCache ? pngCache.stats() : { count: 0, totalBytes: 0, maxBytes: 0 });
   ipcMain.handle('settings:clearPngCache', () => {

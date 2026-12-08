@@ -88,6 +88,7 @@ const els = {
   resetFilters: document.getElementById('reset-filters'),
   filterStyle: document.getElementById('filter-style'),
   filterStatus: document.getElementById('filter-status'),
+  filterPrintType: document.getElementById('filter-print-type'),
   sortCards: document.getElementById('sort-cards'),
   selectionBar: document.getElementById('selection-bar'),
   moveToBatch: document.getElementById('move-to-batch'),
@@ -501,15 +502,19 @@ async function refreshData() {
   refreshing = true;
   renderSelection();
   try {
-    const [spaces, batches, filteredCards] = await Promise.all([
+    const filters = currentLibraryFilters();
+    const listQuery = {
+      spaceId: state.selectedSpaceId,
+      batchId: state.selectedSpaceId ? 'all' : state.selectedBatchId,
+      search: state.search,
+      ...filters,
+    };
+    const needFullPrintCounts = filters.printType && filters.printType !== 'all';
+    const [spaces, batches, filteredCards, allPrintCards] = await Promise.all([
       api.listSpaces(),
       api.listBatches(),
-      api.listCards({
-        spaceId: state.selectedSpaceId,
-        batchId: state.selectedSpaceId ? 'all' : state.selectedBatchId,
-        search: state.search,
-        ...currentLibraryFilters(),
-      }),
+      api.listCards(listQuery),
+      needFullPrintCounts ? api.listCards({ ...listQuery, printType: 'all' }) : Promise.resolve(null),
     ]);
     if (version !== refreshVersion) return;
     // Reset selection if the currently selected batch/space was deleted remotely
@@ -524,6 +529,7 @@ async function refreshData() {
     state.spaces = spaces;
     state.batches = batches;
     state.cards = filteredCards;
+    updatePrintTypeFilterCounts(allPrintCards || filteredCards);
     const localCount = batches
       .filter((batch) => batch.kind !== 'cloud')
       .reduce((sum, batch) => sum + (batch.cardCount || 0), 0);
@@ -643,23 +649,27 @@ function renderBatches() {
     })
     .join('');
 
+  const printSummary = formatPrintTypeSummary();
+  const printSuffix = printSummary ? ` · ${printSummary}` : '';
+
   if (state.selectedSpaceId) {
     const s = state.spaces.find((x) => x.id === state.selectedSpaceId);
     const sOffline = s?.kind === 'cloud' && (globalOffline || Boolean(s.offline));
     els.currentBatchTitle.textContent = s ? s.name : 'Space';
-    els.currentBatchDesc.textContent = s?.kind === 'cloud'
+    const baseDesc = s?.kind === 'cloud'
       ? `${s.description ? s.description + ' · ' : ''}Shared Space (${s.role}) · ${sOffline ? 'Offline' : 'Live Sync'}`
       : (s?.description || 'Local Space on this device');
+    els.currentBatchDesc.textContent = `${baseDesc}${printSuffix}`;
   } else if (state.selectedBatchId === 'all') {
     els.currentBatchTitle.textContent = 'All Works';
-    els.currentBatchDesc.textContent = 'Local cards across your device';
+    els.currentBatchDesc.textContent = `Local cards across your device${printSuffix}`;
   } else {
     const b = state.batches.find((x) => x.id === state.selectedBatchId);
     const parentSpace = b ? state.spaces.find((s) => s.id === b.spaceId) : null;
     const bOffline = parentSpace?.kind === 'cloud' && (globalOffline || Boolean(b?.offline || parentSpace?.offline));
     els.currentBatchTitle.textContent = b ? b.name : 'Batch';
     const prefix = parentSpace?.kind === 'cloud' ? `${parentSpace.name} (Shared · ${bOffline ? 'Offline' : 'Live Sync'}) · ` : '';
-    els.currentBatchDesc.textContent = `${prefix}${b?.description || `${b?.cardCount || 0} card(s) in this batch`}`;
+    els.currentBatchDesc.textContent = `${prefix}${b?.description || `${b?.cardCount || 0} card(s) in this batch`}${printSuffix}`;
   }
 }
 
@@ -912,6 +922,7 @@ function canReorderCardsInCurrentView() {
   if (state.search && state.search.trim()) return false;
   if (els.filterStyle?.value && els.filterStyle.value !== 'all') return false;
   if (els.filterStatus?.value && els.filterStatus.value !== 'all') return false;
+  if (els.filterPrintType?.value && els.filterPrintType.value !== 'all') return false;
   if (state.cards.length < 2) return false;
   const batch = state.batches.find((b) => b.id === state.selectedBatchId);
   if (batch && batch.role === 'viewer') return false;
@@ -1603,19 +1614,73 @@ els.searchInput.addEventListener('input', () => {
   searchTimer = setTimeout(refreshData, 120);
 });
 
+let lastPrintTypeCounts = { all: 0, holo: 0, 'front-back': 0, front: 0, unassigned: 0 };
+
+function updatePrintTypeFilterCounts(cards = []) {
+  const counts = { all: 0, holo: 0, 'front-back': 0, front: 0, unassigned: 0 };
+  for (const c of cards || []) {
+    counts.all += 1;
+    if (c.printType === 'holo') counts.holo += 1;
+    else if (c.printType === 'front-back') counts['front-back'] += 1;
+    else if (c.printType === 'front') counts.front += 1;
+    else counts.unassigned += 1;
+  }
+  lastPrintTypeCounts = counts;
+  const select = els.filterPrintType;
+  if (!select) return;
+  const labels = {
+    all: `All print types (${counts.all})`,
+    holo: `Holo (${counts.holo})`,
+    'front-back': `Standard (${counts['front-back']})`,
+    front: `Front (${counts.front})`,
+    unassigned: `Unassigned (${counts.unassigned})`,
+  };
+  for (const opt of select.options) {
+    if (labels[opt.value]) opt.textContent = labels[opt.value];
+  }
+}
+
+function formatPrintTypeSummary() {
+  const selected = els.filterPrintType?.value || 'all';
+  if (selected !== 'all') {
+    const names = { holo: 'Holo', 'front-back': 'Standard', front: 'Front', unassigned: 'Unassigned' };
+    const n = state.cards.length;
+    return `Showing ${n} ${names[selected] || ''} card${n === 1 ? '' : 's'}`;
+  }
+  const c = lastPrintTypeCounts;
+  const parts = [];
+  if (c.holo) parts.push(`${c.holo} Holo`);
+  if (c['front-back']) parts.push(`${c['front-back']} Standard`);
+  if (c.front) parts.push(`${c.front} Front`);
+  if (c.unassigned && parts.length) parts.push(`${c.unassigned} Unassigned`);
+  return parts.join(', ');
+}
+
 function currentLibraryFilters() {
-  return { style: els.filterStyle.value, status: els.filterStatus.value, sort: els.sortCards.value };
+  return {
+    style: els.filterStyle.value,
+    status: els.filterStatus.value,
+    printType: els.filterPrintType?.value || 'all',
+    sort: els.sortCards.value,
+  };
 }
 
 function renderFilterCount() {
-  const count = [els.filterStyle, els.filterStatus, els.sortCards].filter((field) => field.selectedIndex > 0).length;
+  const count = [els.filterStyle, els.filterStatus, els.filterPrintType, els.sortCards]
+    .filter((field) => field && field.selectedIndex > 0).length;
   els.filterCount.textContent = String(count);
   els.filterCount.hidden = !count;
   els.resetFilters.disabled = !count;
 }
 
 function restoreLibraryFilters(saved) {
-  for (const [name, field] of Object.entries({ style: els.filterStyle, status: els.filterStatus, sort: els.sortCards })) {
+  for (const [name, field] of Object.entries({
+    style: els.filterStyle,
+    status: els.filterStatus,
+    printType: els.filterPrintType,
+    sort: els.sortCards,
+  })) {
+    if (!field) continue;
     field.value = saved?.[name] ?? field.options[0].value;
     if (field.selectedIndex < 0) field.selectedIndex = 0;
   }
@@ -1630,7 +1695,9 @@ function applyLibraryFilters() {
 
 els.filterPanel.addEventListener('change', applyLibraryFilters);
 els.resetFilters.addEventListener('click', () => {
-  for (const field of [els.filterStyle, els.filterStatus, els.sortCards]) field.selectedIndex = 0;
+  for (const field of [els.filterStyle, els.filterStatus, els.filterPrintType, els.sortCards]) {
+    if (field) field.selectedIndex = 0;
+  }
   applyLibraryFilters();
   els.filterStyle.focus();
 });
@@ -2423,7 +2490,13 @@ els.cardsGrid.addEventListener('click', async (e) => {
     for (const item of tile.querySelectorAll('[role="menuitemradio"]')) {
       item.setAttribute('aria-checked', String(item.dataset.type === value));
     }
-    renderSelection();
+    if (els.filterPrintType?.value && els.filterPrintType.value !== 'all') {
+      await refreshData();
+    } else {
+      updatePrintTypeFilterCounts(state.cards);
+      renderBatches();
+      renderSelection();
+    }
   } catch (err) {
     showToast(err.message || 'Could not save the print type', 5000);
     await refreshData();
