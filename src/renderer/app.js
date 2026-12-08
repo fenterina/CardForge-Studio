@@ -25,6 +25,8 @@ const state = {
   editorSaving: false,
   appInfo: null,
   cloudAuth: { signedIn: false, connected: false, user: null, r2WorkerUrl: '', mediaProvider: 'Supabase Storage' },
+  authLoaded: false,
+  pendingAuthAction: null,
   presenceByCard: {},
   modalOpenCount: 0,
   openBatchMenuId: null,
@@ -210,7 +212,50 @@ async function syncNativeViews() {
   await api.setBrowserVisible(wantBrowser);
 }
 
+function isSignedInForEditor() {
+  return Boolean(state.cloudAuth?.signedIn || state.cloudAuth?.hasPersistedSession);
+}
+
+async function ensureAuthStateLoaded() {
+  if (state.authLoaded) return state.cloudAuth;
+  try {
+    const auth = await api.cloudGetAuthState();
+    if (auth) renderCloudAccountUi(auth);
+  } catch {}
+  return state.cloudAuth;
+}
+
+async function requireSignedInForEditor(action, message) {
+  await ensureAuthStateLoaded();
+  if (isSignedInForEditor()) return true;
+  state.pendingAuthAction = action || null;
+  openAccountModal('signin', {
+    gateMessage: message || 'Sign in or create a free account to open the Card Editor.',
+  });
+  return false;
+}
+
+async function resumePendingAuthAction() {
+  const action = state.pendingAuthAction;
+  state.pendingAuthAction = null;
+  if (!action || !isSignedInForEditor()) return;
+  if (action.type === 'editor') {
+    await switchView('editor');
+  } else if (action.type === 'openCard' && action.cardId) {
+    await openCard(action.cardId);
+  } else if (action.type === 'newCard') {
+    await openNewCardModal();
+  }
+}
+
 async function switchView(view) {
+  if (view === 'editor') {
+    const allowed = await requireSignedInForEditor(
+      { type: 'editor' },
+      'Sign in or create a free account to open the Card Editor.'
+    );
+    if (!allowed) return;
+  }
   closeBatchMenu();
   state.view = view;
   const isLib = view === 'library';
@@ -249,6 +294,12 @@ function closeModal(id) {
   if (!el || el.hidden) return;
   el.hidden = true;
   state.modalOpenCount = Math.max(0, state.modalOpenCount - 1);
+  if ((id === 'modal-account' || id === 'modal-verify-email') && !state.transitioningAuthModal && !isSignedInForEditor()) {
+    state.pendingAuthAction = null;
+  }
+  if (id === 'modal-account-created' && state.pendingAuthAction && isSignedInForEditor()) {
+    resumePendingAuthAction();
+  }
   syncNativeViews();
 }
 
@@ -1138,6 +1189,11 @@ function setEditorLoading(loading) {
 
 let openCardRequestSeq = 0;
 async function openCard(cardId) {
+  const allowed = await requireSignedInForEditor(
+    { type: 'openCard', cardId },
+    'Sign in or create a free account to open and edit cards.'
+  );
+  if (!allowed) return;
   const reqSeq = ++openCardRequestSeq;
   setEditorLoading(true);
   await switchView('editor');
@@ -2242,7 +2298,12 @@ els.detailsForm.addEventListener('submit', async (e) => {
   }
 });
 
-function openNewCardModal() {
+async function openNewCardModal() {
+  const allowed = await requireSignedInForEditor(
+    { type: 'newCard' },
+    'Sign in or create a free account to create and edit cards.'
+  );
+  if (!allowed) return;
   els.formNewCard.reset();
   els.newCardArtPath.value = '';
   els.newCardBatch.replaceChildren(...batchOptions(), new Option('Create new batch…', 'new'));
@@ -2280,6 +2341,7 @@ function openNewBatchModal(spaceId = null) {
 
 function renderCloudAccountUi(auth) {
   state.cloudAuth = auth || state.cloudAuth;
+  state.authLoaded = true;
   const signedIn = Boolean(state.cloudAuth?.signedIn);
   const cachedUser = !signedIn && state.cloudAuth?.hasPersistedSession ? state.cloudAuth?.cachedUser : null;
   const online = signedIn && Boolean(state.cloudAuth?.connected) && navigator.onLine && !state.cloudAuth?.offline;
@@ -2290,7 +2352,7 @@ function renderCloudAccountUi(auth) {
     } else if (cachedUser) {
       els.accountBtnLabel.textContent = `${cachedUser.displayName || cachedUser.email || 'Account'} (Offline)`;
     } else {
-      els.accountBtnLabel.textContent = 'Sign in to Share';
+      els.accountBtnLabel.textContent = 'Sign in';
     }
   }
   const signedOutView = document.getElementById('account-signed-out-view');
@@ -2332,9 +2394,18 @@ function setAuthMode(mode) {
   clearAuthMessages();
 }
 
-function openAccountModal(mode = 'signin') {
+function openAccountModal(mode = 'signin', { gateMessage = '' } = {}) {
   renderCloudAccountUi(state.cloudAuth);
   setAuthMode(mode);
+  const titleEl = document.getElementById('modal-account-title');
+  const gateBanner = document.getElementById('auth-gate-banner');
+  const gateMsgEl = document.getElementById('auth-gate-message');
+  const showGate = Boolean(gateMessage) && !state.cloudAuth?.signedIn;
+  if (titleEl) {
+    titleEl.textContent = showGate ? 'Sign in to CardForge Studio' : 'CardForge Account';
+  }
+  if (gateBanner) gateBanner.hidden = !showGate;
+  if (gateMsgEl && gateMessage) gateMsgEl.textContent = gateMessage;
   openModal('modal-account');
 }
 
@@ -2365,7 +2436,9 @@ function startVerifyResendCooldown(seconds = 30) {
 
 function openVerifyEmailModal({ email, displayName = '' }) {
   state.pendingVerification = { email: String(email || '').trim().toLowerCase(), displayName: String(displayName || '').trim() };
+  state.transitioningAuthModal = true;
   closeModal('modal-account');
+  state.transitioningAuthModal = false;
   const targetEl = document.getElementById('verify-email-target');
   const inputEl = document.getElementById('verify-code-input');
   const errEl = document.getElementById('verify-email-error');
@@ -2380,8 +2453,10 @@ function openVerifyEmailModal({ email, displayName = '' }) {
 }
 
 function openAccountCreatedModal({ displayName = '', email = '' }) {
+  state.transitioningAuthModal = true;
   closeModal('modal-account');
   closeModal('modal-verify-email');
+  state.transitioningAuthModal = false;
   const nameEl = document.getElementById('created-account-name');
   const emailEl = document.getElementById('created-account-email');
   if (nameEl) nameEl.textContent = displayName || (email ? email.split('@')[0] : 'Member');
@@ -2526,6 +2601,7 @@ els.formAuth?.addEventListener('submit', async (e) => {
     } else {
       closeModal('modal-account');
       showToast(`Signed in as ${res.auth?.user?.displayName || payload.email}`);
+      await resumePendingAuthAction();
     }
   } catch (err) {
     errEl.textContent = cleanIpcError(err, 'Authentication failed.');
@@ -2631,8 +2707,12 @@ document.getElementById('btn-resend-verify-code')?.addEventListener('click', asy
 });
 
 document.getElementById('btn-verify-back')?.addEventListener('click', () => {
+  state.transitioningAuthModal = true;
   closeModal('modal-verify-email');
-  openAccountModal('signup');
+  state.transitioningAuthModal = false;
+  openAccountModal('signup', {
+    gateMessage: state.pendingAuthAction ? 'Sign in or create a free account to open the Card Editor.' : '',
+  });
   if (state.pendingVerification?.email && els.formAuth?.elements.email) {
     els.formAuth.elements.email.value = state.pendingVerification.email;
   }
@@ -2673,7 +2753,11 @@ document.getElementById('btn-cloud-signout')?.addEventListener('click', async ()
     state.selectedBatchId = 'all';
     closeModal('modal-account');
     showToast('Signed out');
-    await refreshData();
+    if (state.view === 'editor') {
+      await switchView('library');
+    } else {
+      await refreshData();
+    }
   } catch (err) {
     showToast(err.message || 'Could not sign out', 5000);
   }
@@ -3143,6 +3227,9 @@ api.onCloudAuthChanged((auth) => {
   const prevOffline = Boolean(state.cloudAuth?.offline);
   const prevConnected = Boolean(state.cloudAuth?.connected);
   renderCloudAccountUi(auth);
+  if (state.view === 'editor' && !isSignedInForEditor()) {
+    switchView('library');
+  }
   const nextSignedIn = Boolean(auth?.signedIn);
   const nextSpaceCount = Number(auth?.spaceCount || 0);
   const nextOffline = Boolean(auth?.offline);

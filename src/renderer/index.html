@@ -699,11 +699,18 @@
   <div id="modal-account" class="modal-overlay" hidden>
     <div class="modal-dialog modal-sm" role="dialog" aria-modal="true" aria-labelledby="modal-account-title">
       <div class="modal-header">
-        <h2 id="modal-account-title">Cloud Sync Account</h2>
+        <h2 id="modal-account-title">CardForge Account</h2>
         <button class="btn-close" data-close-modal="modal-account" aria-label="Close">×</button>
       </div>
       <div class="modal-body">
         <div id="account-signed-out-view">
+          <div id="auth-gate-banner" class="auth-gate-banner" hidden>
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <rect x="4.5" y="9" width="11" height="8" rx="1.8" stroke="currentColor" stroke-width="1.6" />
+              <path d="M7 9V6.5a3 3 0 0 1 6 0V9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+            <span id="auth-gate-message">Sign in or create a free account to open the Card Editor.</span>
+          </div>
           <div class="auth-mode-tabs" role="tablist">
             <button type="button" id="auth-tab-signin" class="auth-tab is-active" data-auth-mode="signin">Sign In</button>
             <button type="button" id="auth-tab-signup" class="auth-tab" data-auth-mode="signup">Create Account</button>
@@ -721,7 +728,7 @@
               <span>Password</span>
               <input name="password" type="password" required minlength="6" autocomplete="current-password" />
             </label>
-            <p class="field-hint">Personal batches stay 100% local on this device. Sign in to create or join Shared Spaces with instant sync.</p>
+            <p class="field-hint">Sign in to use the Card Editor and sync Shared Spaces. Your Personal batches stay 100% local on this device.</p>
             <p id="auth-error" class="form-error" role="alert" hidden></p>
             <div id="auth-error-actions" class="auth-error-actions" hidden>
               <button type="button" id="btn-auth-switch-signin" class="btn-inline-link" hidden>Switch to Sign In</button>

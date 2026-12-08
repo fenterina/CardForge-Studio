@@ -14,6 +14,7 @@ const { CardPngCache, makeCardPngFingerprint } = require('./cardPngCache');
 const { printTypes, printFolder, prepareDownloadDirectory } = require('./printTypes');
 const { startLocalApi, DEFAULT_PORT } = require('./localApi');
 const { EditorSessionGuard } = require('./editorSessionGuard');
+const { isEditorAccessAuthorized, assertEditorAccess } = require('./editorAuthGate');
 
 const TOPBAR_HEIGHT = 38;
 const BROWSER_TABS_HEIGHT = 34;
@@ -381,7 +382,14 @@ function closeBrowserTab(tabId) {
 }
 
 function setEditorVisible(visible) {
-  editorVisible = Boolean(visible);
+  const wantVisible = Boolean(visible);
+  if (wantVisible && !isEditorAccessAuthorized(cloudSync?.getAuthState())) {
+    editorVisible = false;
+    cloudSync?.setEditingCard(null);
+    editorView?.setVisible(false);
+    return false;
+  }
+  editorVisible = wantVisible;
   if (editorVisible) {
     browserVisible = false;
     syncBrowserTabVisibility();
@@ -389,9 +397,10 @@ function setEditorVisible(visible) {
   } else {
     cloudSync?.setEditingCard(null);
   }
-  if (!editorView) return;
+  if (!editorView) return editorVisible;
   editorView.setVisible(editorVisible);
   if (editorVisible) layoutViews();
+  return editorVisible;
 }
 
 function setBrowserVisible(visible) {
@@ -1507,7 +1516,11 @@ function registerIpc(updates) {
   ipcMain.handle('cloud:signUp', (_e, creds) => cloudSync.signUp(creds));
   ipcMain.handle('cloud:verifySignupCode', (_e, payload) => cloudSync.verifySignupCode(payload));
   ipcMain.handle('cloud:resendSignupCode', (_e, payload) => cloudSync.resendSignupCode(payload));
-  ipcMain.handle('cloud:signOut', () => cloudSync.signOut());
+  ipcMain.handle('cloud:signOut', async () => {
+    const res = await cloudSync.signOut();
+    if (editorVisible) setEditorVisible(false);
+    return res;
+  });
   ipcMain.handle('cloud:updateDisplayName', (_e, name) => cloudSync.updateDisplayName(name));
   ipcMain.handle('cloud:setR2WorkerUrl', (_e, url) => cloudSync.setR2WorkerUrl(url));
   ipcMain.handle('cloud:syncNow', async () => {
@@ -2175,8 +2188,7 @@ function registerIpc(updates) {
 
   // Live Editor Bridge
   ipcMain.handle('editor:setVisible', (_e, visible) => {
-    setEditorVisible(visible);
-    return true;
+    return setEditorVisible(visible);
   });
 
   ipcMain.handle('editor:capturePreview', async () => {
@@ -2190,7 +2202,10 @@ function registerIpc(updates) {
     }
   });
 
-  ipcMain.handle('editor:openCard', (_e, cardId) => openCardInEditor(cardId));
+  ipcMain.handle('editor:openCard', (_e, cardId) => {
+    assertEditorAccess(cloudSync?.getAuthState());
+    return openCardInEditor(cardId);
+  });
 
   let editorSavePending = false;
   ipcMain.handle('editor:saveCurrent', async (_e, opts = {}) => {
@@ -2204,6 +2219,7 @@ function registerIpc(updates) {
   });
 
   async function saveCurrentCard(opts) {
+    assertEditorAccess(cloudSync?.getAuthState());
     const saveCtx = editorSession.assertCanSave(opts.cardId || null);
     const { targetId, initialActiveId, initialLoadSeq } = saveCtx;
     const isCloudTarget = Boolean(
@@ -2531,6 +2547,7 @@ app.whenReady().then(async () => {
     store,
     safeStorage,
     nativeImage,
+    appVersion: app.getVersion(),
     onLibraryChanged: () => mainWindow?.webContents.send('library:changed'),
     onAuthChanged: (auth) => mainWindow?.webContents.send('cloud:authChanged', auth),
     onPresenceChanged: (presence) => mainWindow?.webContents.send('cloud:presenceChanged', presence),

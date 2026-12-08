@@ -117,11 +117,12 @@ function isAuthRejectionError(error) {
 }
 
 class CloudSyncService {
-  constructor({ rootDir, store, safeStorage = null, nativeImage = null, autoSyncIntervalMs = 60000, onLibraryChanged = () => {}, onAuthChanged = () => {}, onPresenceChanged = () => {}, onCardsDeleted = () => {}, onCloudSnapshotSynced = () => {} }) {
+  constructor({ rootDir, store, safeStorage = null, nativeImage = null, appVersion = null, autoSyncIntervalMs = 60000, onLibraryChanged = () => {}, onAuthChanged = () => {}, onPresenceChanged = () => {}, onCardsDeleted = () => {}, onCloudSnapshotSynced = () => {} }) {
     this.rootDir = rootDir;
     this.store = store;
     this.safeStorage = safeStorage;
     this.nativeImage = nativeImage;
+    this.appVersion = appVersion ? String(appVersion).trim() : null;
     this.autoSyncIntervalMs = Number(autoSyncIntervalMs) >= 0 ? Number(autoSyncIntervalMs) : 60000;
     this.onLibraryChanged = onLibraryChanged;
     this.onAuthChanged = onAuthChanged;
@@ -408,6 +409,7 @@ class CloudSyncService {
     try {
       const { data, error } = await this.supabase.rpc('ensure_my_profile', {
         p_display_name: displayName || null,
+        p_app_version: this.appVersion || null,
       });
       if (!error && data) {
         this.profile = data;
