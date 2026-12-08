@@ -265,3 +265,114 @@ test('multi-step undo and redo traverse the full stack accurately', async () => 
   assert.equal(h.window.card.text.title.text, 'Step 3');
   assert.deepEqual(h.getState(), { canUndo: true, canRedo: false, undoCount: 3, redoCount: 0 });
 });
+
+test('undoing text while in Rules Text tab stays in Rules Text and never redirects to Mana Cost', async () => {
+  let loadCardCalls = 0;
+  let drawTextCalls = 0;
+
+  function makeOption(idx, selectFn) {
+    const classes = new Set(idx === 0 ? ['selected'] : []);
+    return {
+      classList: {
+        contains: (c) => classes.has(c),
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+      },
+      click: () => selectFn(idx),
+    };
+  }
+
+  let selectedIdx = 0;
+  let textEditorFocused = false;
+  const h = createEditorHarness({
+    onLoadCard: (win) => {
+      loadCardCalls += 1;
+      // Simulate CardConjurer's loadTextOptions() always clicking firstChild (Mana Cost = index 0)
+      selectTab(0);
+      win.card.normalizedByLoad = true;
+    },
+  });
+
+  const textEditorEl = {
+    tagName: 'TEXTAREA',
+    value: 'Initial Rules',
+    focus: () => {
+      textEditorFocused = true;
+      h.window.document && (h.window.document.activeElement = textEditorEl);
+    },
+    setSelectionRange: () => {},
+  };
+  const fontSizeEl = { value: '0' };
+  const optionEls = [];
+  function selectTab(idx) {
+    selectedIdx = idx;
+    h.window.selectedTextIndex = idx;
+    optionEls.forEach((opt, i) => {
+      if (i === idx) opt.classList.add('selected');
+      else opt.classList.remove('selected');
+    });
+    const keys = Object.keys(h.window.card.text);
+    const key = keys[idx];
+    if (key && h.window.card.text[key]) {
+      textEditorEl.value = h.window.card.text[key].text;
+    }
+  }
+
+  h.window.card.text = {
+    mana: { name: 'Mana Cost', text: '{2}{U}' },
+    title: { name: 'Title', text: 'Initial Title' },
+    type: { name: 'Type', text: 'Creature' },
+    rules: { name: 'Rules Text', text: 'Initial Rules' },
+    pt: { name: 'Power/Toughness', text: '2/2' },
+  };
+  for (let i = 0; i < 5; i++) optionEls.push(makeOption(i, selectTab));
+  h.elements['#text-options'] = { children: optionEls };
+  h.elements['#text-editor'] = textEditorEl;
+  h.elements['#text-editor-font-size'] = fontSizeEl;
+  h.window.drawText = async () => { drawTextCalls += 1; };
+  h.window.__cfHistory.resetBaseline();
+
+  // User switches to Rules Text (index 3) and focuses #text-editor
+  selectTab(3);
+  textEditorEl.focus();
+  assert.equal(selectedIdx, 3);
+
+  // 1. Text-only edit -> Undo must use fast text restore (0 loadCard calls, stays on Rules Text!)
+  h.dispatchDoc('input', { target: textEditorEl });
+  h.window.card.text.rules.text = 'Draw two cards.';
+  textEditorEl.value = 'Draw two cards.';
+  h.advanceTime(900);
+
+  await h.window.__cfHistory.undo();
+  assert.equal(loadCardCalls, 0);
+  assert.equal(drawTextCalls, 1);
+  assert.equal(selectedIdx, 3);
+  assert.equal(h.window.card.text.rules.text, 'Initial Rules');
+  assert.equal(textEditorEl.value, 'Initial Rules');
+  assert.equal(h.getState().canRedo, true);
+
+  // Redo brings rules text back and still stays on Rules Text
+  await h.window.__cfHistory.redo();
+  assert.equal(loadCardCalls, 0);
+  assert.equal(selectedIdx, 3);
+  assert.equal(h.window.card.text.rules.text, 'Draw two cards.');
+  assert.equal(textEditorEl.value, 'Draw two cards.');
+
+  // 2. Non-text-only edit (frame + rules) -> forces loadCard(), which resets to Mana Cost (0),
+  //    but restoreActiveTextSelection() must click Rules Text (3) back immediately!
+  h.advanceTime(600);
+  h.dispatchDoc('click', {});
+  h.window.card.frames.push({ name: 'Borderless', src: '/img/borderless.png' });
+  h.window.card.text.rules.text = 'Draw three cards.';
+  textEditorEl.value = 'Draw three cards.';
+  h.advanceTime(400);
+
+  await h.window.__cfHistory.undo();
+  assert.equal(loadCardCalls, 1);
+  assert.equal(selectedIdx, 3);
+  assert.equal(h.window.card.text.rules.text, 'Draw two cards.');
+  assert.equal(textEditorEl.value, 'Draw two cards.');
+  assert.equal(textEditorFocused, true);
+  h.advanceTime(1000);
+  assert.equal(h.getState().canRedo, true);
+});

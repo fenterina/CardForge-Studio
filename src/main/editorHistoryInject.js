@@ -193,6 +193,112 @@
     return getHistoryState();
   }
 
+  function captureActiveTextSelection() {
+    const optionsEl = document.querySelector('#text-options');
+    const textEditorEl = document.querySelector('#text-editor');
+    const keys = Object.keys(window.card?.text || {});
+    let idx = typeof window.selectedTextIndex === 'number' ? window.selectedTextIndex : 0;
+    if (optionsEl && optionsEl.children && optionsEl.children.length) {
+      const domIdx = Array.from(optionsEl.children).findIndex((el) =>
+        el.classList && el.classList.contains('selected')
+      );
+      if (domIdx >= 0) idx = domIdx;
+    }
+    const key = idx >= 0 && idx < keys.length ? keys[idx] : null;
+    const editorFocused = Boolean(textEditorEl && document.activeElement === textEditorEl);
+    return { key, index: idx, editorFocused };
+  }
+
+  function restoreActiveTextSelection(sel) {
+    if (!sel) return;
+    const keys = Object.keys(window.card?.text || {});
+    if (!keys.length) return;
+    let targetIdx = sel.key ? keys.indexOf(sel.key) : -1;
+    if (targetIdx === -1 && sel.index >= 0 && sel.index < keys.length) {
+      targetIdx = sel.index;
+    }
+    if (targetIdx < 0) targetIdx = 0;
+
+    const optionsEl = document.querySelector('#text-options');
+    if (optionsEl && optionsEl.children && optionsEl.children[targetIdx]) {
+      const targetOption = optionsEl.children[targetIdx];
+      const alreadySelected = targetOption.classList && targetOption.classList.contains('selected');
+      if (!alreadySelected && typeof targetOption.click === 'function') {
+        try { targetOption.click(); } catch {}
+      }
+    }
+
+    const textEditorEl = document.querySelector('#text-editor');
+    if (sel.editorFocused && textEditorEl && typeof textEditorEl.focus === 'function') {
+      try {
+        textEditorEl.focus({ preventScroll: true });
+        if (typeof textEditorEl.setSelectionRange === 'function') {
+          const len = String(textEditorEl.value || '').length;
+          textEditorEl.setSelectionRange(len, len);
+        }
+        focusedTextEl = textEditorEl;
+        focusedTextStartValue = getEditableValue(textEditorEl);
+        focusedTextDirty = false;
+      } catch {}
+    }
+  }
+
+  function isTextOnlyDiff(a, b) {
+    if (!a || !b || !a.text || !b.text || typeof a.text !== 'object' || typeof b.text !== 'object') {
+      return false;
+    }
+    const keysA = Object.keys(a.text);
+    const keysB = Object.keys(b.text);
+    if (keysA.length !== keysB.length || keysA.some((k, i) => k !== keysB[i])) {
+      return false;
+    }
+    const topKeys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    for (const k of topKeys) {
+      if (k === 'text') continue;
+      if (stableStringify(a[k]) !== stableStringify(b[k])) return false;
+    }
+    return stableStringify(a.text) !== stableStringify(b.text);
+  }
+
+  async function tryFastRestoreText(targetSnap) {
+    if (!window.card || !targetSnap?.data?.text) return false;
+    const sel = captureActiveTextSelection();
+    const nextText = hydrateValue(targetSnap.data.text);
+    window.card.text = nextText;
+
+    const keys = Object.keys(nextText);
+    const activeKey = (sel.key && nextText[sel.key])
+      ? sel.key
+      : (keys[sel.index] || keys[0] || null);
+    const activeField = activeKey ? nextText[activeKey] : null;
+
+    const textEditorEl = document.querySelector('#text-editor');
+    const fontSizeEl = document.querySelector('#text-editor-font-size');
+    if (activeField) {
+      if (textEditorEl) {
+        textEditorEl.value = activeField.text ?? '';
+      }
+      if (fontSizeEl) {
+        fontSizeEl.value = activeField.fontSize || 0;
+      }
+    }
+
+    if (sel.editorFocused && textEditorEl) {
+      focusedTextEl = textEditorEl;
+      focusedTextStartValue = getEditableValue(textEditorEl);
+      focusedTextDirty = false;
+    }
+
+    try {
+      if (typeof window.drawText === 'function') {
+        await window.drawText();
+      } else if (typeof window.drawTextBuffer === 'function') {
+        window.drawTextBuffer();
+      }
+    } catch {}
+    return true;
+  }
+
   function isArtTransformOnlyDiff(a, b) {
     if (!a || !b) return false;
     const artKeys = new Set(['artX', 'artY', 'artZoom', 'artRotate']);
@@ -232,15 +338,24 @@
   async function applySnapshot(targetSnap, prevSnap) {
     if (!targetSnap) return false;
 
-    // Fast path: art pan/zoom/rotate only -> instant redraw without reloading frames
+    // Fast path 1: art pan/zoom/rotate only -> instant redraw without reloading frames
     if (prevSnap && isArtTransformOnlyDiff(prevSnap.data, targetSnap.data)) {
       if (tryFastRestoreArt(targetSnap)) {
         return true;
       }
     }
 
+    // Fast path 2: text-only edits -> instant text redraw without calling loadCard()
+    // (avoids resetting #text-options back to Mana Cost or flickering frames)
+    if (prevSnap && isTextOnlyDiff(prevSnap.data, targetSnap.data)) {
+      if (await tryFastRestoreText(targetSnap)) {
+        return true;
+      }
+    }
+
     if (typeof window.loadCard !== 'function') return false;
 
+    const prevTextSelection = captureActiveTextSelection();
     const hydrated = hydrateValue(targetSnap.data);
 
     async function sanitizeBlobSource(url) {
@@ -290,6 +405,10 @@
         localStorage.removeItem(UNDO_STORAGE_KEY);
       } catch {}
     }
+
+    // CardConjurer's loadCard() -> loadTextOptions() always clicks the first tab (Mana Cost).
+    // Restore the exact text tab & editor focus the user was editing before Undo/Redo.
+    restoreActiveTextSelection(prevTextSelection);
 
     if (deferredArtSource && window.card) {
       window.card.artSource = deferredArtSource;
