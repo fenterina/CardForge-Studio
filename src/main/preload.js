@@ -76,6 +76,7 @@ contextBridge.exposeInMainWorld('cardForge', {
 
   // Cards
   listCards: (filters) => ipcRenderer.invoke('cards:list', filters),
+  reorderCards: (batchId, orderedIds) => ipcRenderer.invoke('cards:reorder', { batchId, orderedIds }),
   createCard: (spec) => ipcRenderer.invoke('cards:create', spec),
   moveCards: (ids, targetBatchId, sourceBatchId) => ipcRenderer.invoke('cards:move', ids, targetBatchId, sourceBatchId),
   updateCard: (id, patch) => ipcRenderer.invoke('cards:update', id, patch),

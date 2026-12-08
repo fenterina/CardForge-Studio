@@ -1401,7 +1401,8 @@ textarea:focus-visible {
 
 .is-selecting .library-main { padding-bottom: 90px; }
 .is-selecting .tile-actions { visibility: hidden; }
-.is-selecting .drag-png-pill { display: none; }
+.is-selecting .drag-png-pill,
+.is-selecting .reorder-pill { display: none; }
 #move-to-batch { max-width: 160px; }
 .is-selecting .status-select { appearance: none; }
 .is-selecting .card-tile:hover { transform: none; }
@@ -1412,7 +1413,8 @@ textarea:focus-visible {
   width: 100%;
 }
 
-.drag-png-pill {
+.drag-png-pill,
+.reorder-pill {
   position: absolute;
   bottom: 8px;
   left: 8px;
@@ -1433,40 +1435,27 @@ textarea:focus-visible {
   font-weight: 550;
   letter-spacing: 0.01em;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
-  cursor: pointer;
+  cursor: grab;
   opacity: 0;
   transform: translateY(2px);
   transition: opacity 150ms var(--ease-smooth), transform 150ms var(--ease-smooth), border-color 140ms var(--ease-smooth), background 140ms var(--ease-smooth), color 140ms var(--ease-smooth);
 }
 
-.card-tile:hover .drag-png-pill,
-.card-tile:focus-within .drag-png-pill,
+.card-tile:hover .reorder-pill,
+.card-tile:focus-within .reorder-pill,
 .drag-png-pill.is-preparing {
   opacity: 1;
   transform: translateY(0);
 }
 
-.drag-png-pill:hover {
-  border-color: rgba(255, 255, 255, 0.34);
-  color: #ffffff;
-  background: rgba(24, 24, 30, 0.92);
-}
-
-.drag-png-pill.is-ready {
-  border-color: rgba(255, 255, 255, 0.22);
-  background: rgba(16, 16, 20, 0.84);
-  color: #f4f4f6;
-  cursor: grab;
-}
-
-.drag-png-pill.is-ready:active {
-  cursor: grabbing;
-}
-
-.drag-png-pill.is-ready:hover {
+.reorder-pill:hover {
   border-color: #ffffff;
   background: rgba(245, 245, 247, 0.96);
   color: #111114;
+}
+
+.reorder-pill:active {
+  cursor: grabbing;
 }
 
 .drag-png-pill.is-preparing {
@@ -1500,6 +1489,129 @@ textarea:focus-visible {
   height: 13px;
   flex-shrink: 0;
   opacity: 0.85;
+}
+
+/* Smooth iPhone-style FLIP card reordering */
+body.is-reordering-cards,
+body.is-reordering-cards * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+body.is-reordering-cards .card-tile:hover {
+  transform: none;
+  border-color: var(--border-subtle);
+}
+
+body.is-reordering-cards .thumb-hover-cta,
+body.is-reordering-cards .reorder-pill {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.card-tile.is-reorder-placeholder {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1.5px dashed rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+  pointer-events: none;
+}
+
+.card-tile.is-reorder-placeholder > * {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.card-reorder-floating {
+  position: fixed !important;
+  top: 0;
+  left: 0;
+  margin: 0 !important;
+  z-index: 9999 !important;
+  pointer-events: none !important;
+  will-change: transform;
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  box-shadow: 0 24px 52px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.16) !important;
+}
+
+.card-reorder-floating .thumb-hover-cta,
+.card-reorder-floating .reorder-pill {
+  opacity: 0 !important;
+}
+
+/* Card More (⋯) Popover Menu */
+.tile-more-btn {
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 120ms var(--ease-smooth), color 120ms var(--ease-smooth), border-color 120ms var(--ease-smooth);
+}
+
+.tile-more-btn:hover,
+.tile-more-btn:focus-visible,
+.card-tile:has(.card-more-menu:popover-open) .tile-more-btn {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+.card-more-menu {
+  width: 188px;
+  padding: 5px;
+}
+
+.card-more-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms var(--ease-smooth), color 110ms var(--ease-smooth);
+}
+
+.card-more-menu button:hover,
+.card-more-menu button:focus-visible {
+  background: rgba(255, 255, 255, 0.10);
+  outline: none;
+}
+
+.card-more-menu button.is-danger {
+  color: #f87171;
+}
+
+.card-more-menu button.is-danger:hover,
+.card-more-menu button.is-danger:focus-visible {
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+.card-more-menu .card-action-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  opacity: 0.88;
+}
+
+.card-more-menu .menu-shortcut {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-family: var(--font-mono);
 }
 
 .drag-canva-btn.is-ready {

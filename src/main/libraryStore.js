@@ -559,8 +559,25 @@ class LibraryStore {
       return Number.isFinite(t) ? t : 0;
     };
 
+    const customBatch = sort === 'custom' && batchId && batchId !== 'all'
+      ? idx.batches.find((b) => b.id === batchId)
+      : null;
+    const customIndex = customBatch && Array.isArray(customBatch.cardOrder)
+      ? new Map(customBatch.cardOrder.map((id, i) => [id, i]))
+      : null;
+
     filtered.sort((a, b) => {
       switch (sort) {
+        case 'custom': {
+          if (customIndex) {
+            const ia = customIndex.has(a.id) ? customIndex.get(a.id) : -1;
+            const ib = customIndex.has(b.id) ? customIndex.get(b.id) : -1;
+            if (ia !== -1 && ib !== -1) return ia - ib;
+            if (ia === -1 && ib !== -1) return -1;
+            if (ia !== -1 && ib === -1) return 1;
+          }
+          return timeOf(b.createdAt) - timeOf(a.createdAt);
+        }
         case 'created-asc':
           return timeOf(a.createdAt) - timeOf(b.createdAt);
         case 'created-desc':
@@ -786,6 +803,49 @@ class LibraryStore {
     return { deleted: id };
   }
 
+  reorderCards(batchId, orderedCardIds = []) {
+    if (!batchId || batchId === 'all') return { reordered: false };
+    const cleanIds = Array.isArray(orderedCardIds)
+      ? [...new Set(orderedCardIds.map((id) => String(id || '').trim()).filter(Boolean))]
+      : [];
+    if (!cleanIds.length) return { reordered: false };
+
+    const idx = this.readIndex();
+    const batch = idx.batches.find((b) => b.id === batchId);
+    if (!batch) throw new Error('Batch not found.');
+
+    const batchCardIds = new Set(idx.cards.filter((c) => c.batchId === batchId).map((c) => c.id));
+    if (!batchCardIds.size) return { reordered: false };
+
+    const nextOrder = [];
+    const seen = new Set();
+    for (const id of cleanIds) {
+      if (batchCardIds.has(id) && !seen.has(id)) {
+        nextOrder.push(id);
+        seen.add(id);
+      }
+    }
+    // Preserve any cards in this batch not present in cleanIds (e.g. if added concurrently)
+    const prevOrder = Array.isArray(batch.cardOrder) ? batch.cardOrder : [];
+    for (const id of prevOrder) {
+      if (batchCardIds.has(id) && !seen.has(id)) {
+        nextOrder.push(id);
+        seen.add(id);
+      }
+    }
+    for (const id of batchCardIds) {
+      if (!seen.has(id)) {
+        nextOrder.push(id);
+        seen.add(id);
+      }
+    }
+
+    batch.cardOrder = nextOrder;
+    batch.updatedAt = new Date().toISOString();
+    this.writeIndex(idx);
+    return { reordered: true, batchId, cardOrder: nextOrder };
+  }
+
   moveCards(ids, targetBatchId, sourceBatchId = 'all') {
     if (!Array.isArray(ids) || !ids.length) throw new Error('Select at least one card to move.');
     const index = this.readIndex();
@@ -798,12 +858,25 @@ class LibraryStore {
     }
     const moving = cards.filter((card) => card.batchId !== targetBatchId);
     if (moving.length) {
+      const movedIdSet = new Set(moving.map((card) => card.id));
       const affected = new Set(moving.map((card) => card.batchId));
       affected.add(targetBatchId);
       const now = new Date().toISOString();
       for (const card of moving) card.batchId = targetBatchId;
       for (const batch of index.batches) {
-        if (affected.has(batch.id)) batch.updatedAt = now;
+        if (affected.has(batch.id)) {
+          batch.updatedAt = now;
+          if (Array.isArray(batch.cardOrder)) {
+            if (batch.id === targetBatchId) {
+              batch.cardOrder = [
+                ...moving.map((c) => c.id),
+                ...batch.cardOrder.filter((cid) => !movedIdSet.has(cid)),
+              ];
+            } else {
+              batch.cardOrder = batch.cardOrder.filter((cid) => !movedIdSet.has(cid));
+            }
+          }
+        }
       }
       this.writeIndex(index);
     }
@@ -819,6 +892,11 @@ class LibraryStore {
       throw new Error('The selection changed. Refresh the batch and try again.');
     }
     idx.cards = idx.cards.filter((card) => !selected.has(card.id));
+    for (const batch of idx.batches) {
+      if (Array.isArray(batch.cardOrder)) {
+        batch.cardOrder = batch.cardOrder.filter((cid) => !selected.has(cid));
+      }
+    }
     this.writeIndex(idx);
     this.cleanupDeletedCardFiles(removed, idx.cards);
     return { count: selected.size };

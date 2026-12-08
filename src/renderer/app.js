@@ -484,8 +484,13 @@ api.onShowDialog?.(async ({ requestId, ...spec }) => {
 let refreshVersion = 0;
 let displayedBatchId = 'all';
 let refreshing = false;
+let pendingRefreshAfterReorder = false;
 
 async function refreshData() {
+  if (activeCardReorder) {
+    pendingRefreshAfterReorder = true;
+    return;
+  }
   const version = ++refreshVersion;
   const viewKey = state.selectedSpaceId ? `space:${state.selectedSpaceId}` : state.selectedBatchId;
   if (displayedBatchId !== viewKey) {
@@ -864,46 +869,82 @@ function toggleSelectionMode() {
   renderSelection();
 }
 
-function tileAction(action, label, card) {
-  const iconId = action === 'copy-image' ? 'copy' : action;
-  return `<button type="button" class="tile-btn" data-action="${action}" data-card-id="${escapeHtml(card.id)}"
-      title="${label}" aria-label="${label} — ${escapeHtml(card.displayTitle)}">
-    <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-${iconId}"></use></svg>
-  </button>`;
+function cardMoreMenu(card, isViewer) {
+  const id = escapeHtml(card.id);
+  const title = escapeHtml(card.displayTitle);
+  const menuId = `card-menu-${id}`;
+  return `
+    <button type="button" class="tile-more-btn" popovertarget="${menuId}" aria-haspopup="menu"
+        title="More actions" aria-label="More actions for ${title}">
+      <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-more"></use></svg>
+    </button>
+    <div id="${menuId}" class="library-popover card-more-menu" popover role="menu" aria-label="Actions for ${title}">
+      ${isViewer ? '' : `
+      <button type="button" role="menuitem" data-action="details" data-card-id="${id}">
+        <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-details"></use></svg>
+        <span>Edit details</span>
+      </button>
+      <button type="button" role="menuitem" data-action="duplicate" data-card-id="${id}">
+        <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-duplicate"></use></svg>
+        <span>Duplicate</span>
+      </button>`}
+      <button type="button" role="menuitem" data-action="copy-image" data-card-id="${id}">
+        <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-copy"></use></svg>
+        <span>Copy PNG</span>
+        <span class="menu-shortcut">Ctrl+C</span>
+      </button>
+      <button type="button" role="menuitem" data-action="download" data-card-id="${id}">
+        <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-download"></use></svg>
+        <span>Download PNG</span>
+      </button>
+      ${isViewer ? '' : `
+      <div class="context-menu-divider" role="separator"></div>
+      <button type="button" role="menuitem" class="is-danger" data-action="delete" data-card-id="${id}">
+        <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-delete"></use></svg>
+        <span>Delete</span>
+      </button>`}
+    </div>`;
 }
 
-function dragPngPill(card) {
+function canReorderCardsInCurrentView() {
+  if (state.selectionMode) return false;
+  if (!state.selectedBatchId || state.selectedBatchId === 'all') return false;
+  if (state.search && state.search.trim()) return false;
+  if (els.filterStyle?.value && els.filterStyle.value !== 'all') return false;
+  if (els.filterStatus?.value && els.filterStatus.value !== 'all') return false;
+  if (state.cards.length < 2) return false;
+  const batch = state.batches.find((b) => b.id === state.selectedBatchId);
+  if (batch && batch.role === 'viewer') return false;
+  return true;
+}
+
+function cardReorderPill(card, canReorder) {
   const isPreparing = state.preparingPngIds.has(card.id) || state.prewarmingCardId === card.id;
-  const isReady = !isPreparing && state.cachedPngIds.has(card.id);
-  const cls = isPreparing ? ' is-preparing' : (isReady ? ' is-ready' : '');
-  const label = isPreparing ? 'Prepping…' : 'Drag PNG';
+  const visible = isPreparing || canReorder;
+  const cls = isPreparing ? 'drag-png-pill is-preparing' : 'reorder-pill';
+  const label = isPreparing ? 'Prepping…' : 'Reorder';
   const title = isPreparing
-    ? 'Rendering full-resolution PNG…'
-    : isReady
-      ? 'Full-res PNG ready — drag this card straight onto Canva'
-      : 'Click to prepare full-resolution PNG for dragging onto Canva';
+    ? 'Rendering full-resolution PNG for Canva…'
+    : 'Drag to rearrange cards in this batch';
   return `
-    <button type="button" class="drag-png-pill${cls}" data-drag-png="${escapeHtml(card.id)}" draggable="${isReady ? 'true' : 'false'}" title="${title}" aria-label="${title} — ${escapeHtml(card.displayTitle)}">
+    <button type="button" class="${cls}" data-reorder-card="${escapeHtml(card.id)}" draggable="false" title="${title}" aria-label="${title} — ${escapeHtml(card.displayTitle)}"${visible ? '' : ' hidden'}>
       <svg class="drag-pill-icon" aria-hidden="true"><use href="#icon-card-drag"></use></svg>
       <span>${label}</span>
     </button>`;
 }
 
 function updateDragPillStates() {
-  for (const pill of els.cardsGrid.querySelectorAll('.drag-png-pill')) {
-    const id = pill.dataset.dragPng;
+  const canReorder = canReorderCardsInCurrentView();
+  for (const pill of els.cardsGrid.querySelectorAll('[data-reorder-card]')) {
+    const id = pill.dataset.reorderCard;
     const isPreparing = state.preparingPngIds.has(id) || state.prewarmingCardId === id;
-    const isReady = !isPreparing && state.cachedPngIds.has(id);
-    pill.classList.toggle('is-preparing', isPreparing);
-    pill.classList.toggle('is-ready', isReady);
-    pill.draggable = isReady;
+    pill.className = isPreparing ? 'drag-png-pill is-preparing' : 'reorder-pill';
+    pill.hidden = !isPreparing && !canReorder;
     const span = pill.querySelector('span');
-    if (span) span.textContent = isPreparing ? 'Prepping…' : 'Drag PNG';
+    if (span) span.textContent = isPreparing ? 'Prepping…' : 'Reorder';
     pill.title = isPreparing
-      ? 'Rendering full-resolution PNG…'
-      : isReady
-        ? 'Full-res PNG ready — drag this card straight onto Canva'
-        : 'Click to prepare full-resolution PNG for dragging onto Canva';
+      ? 'Rendering full-resolution PNG for Canva…'
+      : 'Drag to rearrange cards in this batch';
   }
 }
 
@@ -975,7 +1016,7 @@ async function prepareCardPngs(ids, { silent = false, showSelectionProgress = fa
       } else if (res?.failures?.length) {
         showToast(`Prepared ${readyCount} PNG${readyCount === 1 ? '' : 's'} (${res.failures.length} failed).`, 5000);
       } else if (readyCount === 1) {
-        showToast('Full-res PNG ready — drag the card or "Drag PNG" pill straight onto Canva!', 3800);
+        showToast('Full-res PNG ready — drag the card straight onto Canva!', 3800);
       } else if (readyCount > 1) {
         showToast(`${readyCount} full-res PNGs ready — drag "Drag ${readyCount} PNGs → Canva" straight onto Canva!`, 4500);
       }
@@ -1083,6 +1124,8 @@ function renderCards() {
   els.emptyState.hidden = true;
   const apiUrl = state.appInfo?.apiUrl || 'http://127.0.0.1:47821';
 
+  const canReorder = canReorderCardsInCurrentView();
+
   els.cardsGrid.innerHTML = state.cards
     .map((card) => {
       const title = escapeHtml(card.displayTitle);
@@ -1112,7 +1155,7 @@ function renderCards() {
         <article class="card-tile${state.selectionMode && isSelected ? ' is-selected' : ''}" draggable="true" data-card-id="${escapeHtml(card.id)}">
           <div class="card-media">
             ${presenceHtml}
-            ${dragPngPill(card)}
+            ${cardReorderPill(card, canReorder)}
             ${printPicker(card)}
             <button class="card-thumb-btn" data-action="open" data-card-id="${escapeHtml(card.id)}" title="Open in Card Editor">
               ${thumbHtml}
@@ -1130,7 +1173,7 @@ function renderCards() {
               <h3 class="card-title" title="${title}">${title}</h3>
               <span class="style-tag">${styleLabel(card.style)}</span>
             </div>
-            <div class="card-time">${els.sortCards.value.startsWith('created') ? 'Created ' + formatCardDate(card.createdAt) : 'Saved ' + formatCardDate(card.updatedAt || card.createdAt)}</div>
+            <div class="card-time">${(els.sortCards.value.startsWith('created') || els.sortCards.value === 'custom') ? 'Created ' + formatCardDate(card.createdAt) : 'Saved ' + formatCardDate(card.updatedAt || card.createdAt)}</div>
 
             <div class="card-controls-row">
               <select class="status-select" data-action="status" data-card-id="${escapeHtml(card.id)}" data-status="${escapeHtml(card.status)}" aria-label="Card status" ${isViewer ? 'disabled' : ''}>
@@ -1141,11 +1184,7 @@ function renderCards() {
               </select>
 
               <div class="tile-actions">
-                ${isViewer ? '' : tileAction('details', 'Edit card details', card)}
-                ${isViewer ? '' : tileAction('duplicate', 'Duplicate card', card)}
-                ${tileAction('copy-image', 'Copy full-res PNG to clipboard (Ctrl+V in Canva)', card)}
-                ${tileAction('download', 'Download PNG', card)}
-                ${isViewer ? '' : tileAction('delete', 'Delete card', card)}
+                ${cardMoreMenu(card, isViewer)}
               </div>
             </div>
           </div>
@@ -1722,30 +1761,270 @@ els.cardsGrid.addEventListener('mouseleave', () => {
   hoverPrepCardId = null;
 });
 
+// Smooth iPhone-style FLIP card reordering via the Reorder pill handle
+let activeCardReorder = null;
+
+function flipReorderGrid(placeholderTile, mutateDom, animatingUntil, flipGenMap) {
+  const tiles = [...els.cardsGrid.querySelectorAll('.card-tile')];
+  const before = new Map(tiles.map((t) => [t, t.getBoundingClientRect()]));
+  mutateDom();
+  const moved = [];
+  for (const t of tiles) {
+    if (t === placeholderTile) continue;
+    const prev = before.get(t);
+    const next = t.getBoundingClientRect();
+    const dx = prev.left - next.left;
+    const dy = prev.top - next.top;
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+      t.style.transition = 'none';
+      t.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      moved.push(t);
+    }
+  }
+  if (!moved.length) return;
+  void els.cardsGrid.offsetHeight;
+  const now = performance.now();
+  for (const t of moved) {
+    const gen = (flipGenMap.get(t) || 0) + 1;
+    flipGenMap.set(t, gen);
+    t.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+    t.style.transform = 'translate3d(0, 0, 0)';
+    animatingUntil.set(t, now + 225);
+    setTimeout(() => {
+      if (flipGenMap.get(t) === gen) {
+        t.style.transition = '';
+        t.style.transform = '';
+      }
+    }, 260);
+  }
+}
+
+function startCardReorderDrag(startEvent, tile) {
+  if (activeCardReorder || refreshing || state.selectionBusy || !canReorderCardsInCurrentView()) return;
+  startEvent.preventDefault();
+  startEvent.stopPropagation();
+
+  for (const pop of document.querySelectorAll('.library-popover:popover-open')) {
+    try { pop.hidePopover(); } catch {}
+  }
+
+  const batchId = state.selectedBatchId;
+  const initialRect = tile.getBoundingClientRect();
+  const offsetX = startEvent.clientX - initialRect.left;
+  const offsetY = startEvent.clientY - initialRect.top;
+  const initialTiles = [...els.cardsGrid.querySelectorAll('.card-tile')];
+  const initialOrder = initialTiles.map((el) => el.dataset.cardId);
+
+  const clone = tile.cloneNode(true);
+  clone.querySelectorAll('.library-popover').forEach((el) => el.remove());
+  clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+  clone.classList.add('card-reorder-floating');
+  clone.style.width = `${initialRect.width}px`;
+  clone.style.height = `${initialRect.height}px`;
+  clone.style.transform = `translate3d(${initialRect.left}px, ${initialRect.top}px, 0) scale(1.03)`;
+  document.body.appendChild(clone);
+
+  tile.classList.add('is-reorder-placeholder');
+  document.body.classList.add('is-reordering-cards');
+
+  const scrollContainer = document.querySelector('.library-main');
+  const animatingUntil = new WeakMap();
+  const flipGenMap = new WeakMap();
+  let pointerX = startEvent.clientX;
+  let pointerY = startEvent.clientY;
+  let rafId = null;
+  let finished = false;
+
+  const checkSwap = () => {
+    const now = performance.now();
+    const tiles = [...els.cardsGrid.querySelectorAll('.card-tile')];
+    const placeholderIdx = tiles.indexOf(tile);
+    if (placeholderIdx === -1) return;
+
+    for (let i = 0; i < tiles.length; i++) {
+      const target = tiles[i];
+      if (target === tile) continue;
+      if ((animatingUntil.get(target) || 0) > now) continue;
+      const r = target.getBoundingClientRect();
+      const padX = r.width * 0.12;
+      const padY = r.height * 0.12;
+      if (
+        pointerX >= r.left + padX &&
+        pointerX <= r.right - padX &&
+        pointerY >= r.top + padY &&
+        pointerY <= r.bottom - padY
+      ) {
+        flipReorderGrid(
+          tile,
+          () => {
+            if (placeholderIdx < i) target.after(tile);
+            else target.before(tile);
+          },
+          animatingUntil,
+          flipGenMap
+        );
+        break;
+      }
+    }
+  };
+
+  const tick = () => {
+    if (finished) return;
+    const x = pointerX - offsetX;
+    const y = pointerY - offsetY;
+    clone.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1.03)`;
+
+    if (scrollContainer) {
+      const sr = scrollContainer.getBoundingClientRect();
+      const edge = 68;
+      if (pointerY < sr.top + edge && scrollContainer.scrollTop > 0) {
+        const factor = Math.max(0.2, (sr.top + edge - pointerY) / edge);
+        scrollContainer.scrollTop -= Math.round(14 * factor);
+        checkSwap();
+      } else if (pointerY > sr.bottom - edge) {
+        const factor = Math.max(0.2, (pointerY - (sr.bottom - edge)) / edge);
+        scrollContainer.scrollTop += Math.round(14 * factor);
+        checkSwap();
+      }
+    }
+    rafId = requestAnimationFrame(tick);
+  };
+
+  const onPointerMove = (e) => {
+    pointerX = e.clientX;
+    pointerY = e.clientY;
+    checkSwap();
+  };
+
+  const cleanupAndFinish = async (cancelled) => {
+    if (finished) return;
+    finished = true;
+    if (rafId) cancelAnimationFrame(rafId);
+    window.removeEventListener('pointermove', onPointerMove, true);
+    window.removeEventListener('pointerup', onPointerUp, true);
+    window.removeEventListener('pointercancel', onPointerCancel, true);
+    window.removeEventListener('keydown', onKeyDown, true);
+    activeCardReorder = null;
+
+    if (cancelled) {
+      flipReorderGrid(
+        tile,
+        () => {
+          const byId = new Map([...els.cardsGrid.querySelectorAll('.card-tile')].map((el) => [el.dataset.cardId, el]));
+          for (const id of initialOrder) {
+            const el = byId.get(id);
+            if (el) els.cardsGrid.appendChild(el);
+          }
+        },
+        animatingUntil,
+        flipGenMap
+      );
+    }
+
+    const destRect = tile.getBoundingClientRect();
+    clone.style.transition = 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 190ms ease';
+    clone.style.transform = `translate3d(${destRect.left}px, ${destRect.top}px, 0) scale(1)`;
+    clone.style.boxShadow = '0 4px 14px rgba(0, 0, 0, 0.28)';
+
+    await new Promise((r) => setTimeout(r, 195));
+    clone.remove();
+    tile.classList.remove('is-reorder-placeholder');
+    document.body.classList.remove('is-reordering-cards');
+
+    if (cancelled) {
+      if (pendingRefreshAfterReorder) {
+        pendingRefreshAfterReorder = false;
+        refreshData();
+      }
+      return;
+    }
+
+    const finalOrder = [...els.cardsGrid.querySelectorAll('.card-tile')].map((el) => el.dataset.cardId);
+    const changed = finalOrder.length === initialOrder.length && finalOrder.some((id, idx) => id !== initialOrder[idx]);
+    if (!changed) {
+      if (pendingRefreshAfterReorder) {
+        pendingRefreshAfterReorder = false;
+        refreshData();
+      }
+      return;
+    }
+
+    // Sync state.cards immediately so there is zero flash or jump
+    const cardById = new Map(state.cards.map((c) => [c.id, c]));
+    state.cards = finalOrder.map((id) => cardById.get(id)).filter(Boolean);
+
+    const switchedToCustom = els.sortCards.value !== 'custom';
+    if (switchedToCustom) {
+      els.sortCards.value = 'custom';
+      renderFilterCount();
+      api.saveLibraryFilters(currentLibraryFilters()).catch(() => {});
+    }
+
+    try {
+      await api.reorderCards(batchId, finalOrder);
+      if (switchedToCustom) {
+        showToast('Switched to Custom order', 2400);
+      }
+      if (pendingRefreshAfterReorder) {
+        pendingRefreshAfterReorder = false;
+        refreshData();
+      }
+    } catch (err) {
+      showToast(err.message || 'Could not save custom card order', 4500);
+      pendingRefreshAfterReorder = false;
+      await refreshData();
+    }
+  };
+
+  const onPointerUp = () => cleanupAndFinish(false);
+  const onPointerCancel = () => cleanupAndFinish(true);
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      cleanupAndFinish(true);
+    }
+  };
+
+  activeCardReorder = { cancel: () => cleanupAndFinish(true) };
+  window.addEventListener('pointermove', onPointerMove, true);
+  window.addEventListener('pointerup', onPointerUp, true);
+  window.addEventListener('pointercancel', onPointerCancel, true);
+  window.addEventListener('keydown', onKeyDown, true);
+  rafId = requestAnimationFrame(tick);
+}
+
 els.cardsGrid.addEventListener('pointerdown', (e) => {
   const tile = e.target.closest('.card-tile');
   if (!tile) return;
-  if (e.target.closest('.drag-png-pill')) {
+  const reorderPill = e.target.closest('[data-reorder-card]');
+  if (reorderPill) {
     tile.draggable = false;
+    if (e.button === 0 && !reorderPill.classList.contains('is-preparing')) {
+      startCardReorderDrag(e, tile);
+    }
     return;
   }
-  const control = e.target.closest('button, select, input');
+  const control = e.target.closest('button, select, input, .library-popover');
   tile.draggable = !control || control.matches('.card-thumb-btn, .card-checkbox');
 });
 
 els.cardsGrid.addEventListener('dragstart', (e) => {
-  const dragPill = e.target.closest('.drag-png-pill');
-  const tile = e.target.closest('.card-tile');
-  if (!tile || (!dragPill && !tile.draggable) || refreshing || state.selectionBusy) {
+  if (activeCardReorder || e.target.closest('[data-reorder-card]')) {
     e.preventDefault();
     return;
   }
-  const id = dragPill ? dragPill.dataset.dragPng : tile.dataset.cardId;
+  const tile = e.target.closest('.card-tile');
+  if (!tile || !tile.draggable || refreshing || state.selectionBusy) {
+    e.preventDefault();
+    return;
+  }
+  const id = tile.dataset.cardId;
   if (!id) {
     e.preventDefault();
     return;
   }
-  const ids = !dragPill && state.selectionMode && state.selectedCards.has(id)
+  const ids = state.selectionMode && state.selectedCards.has(id)
     ? getSelectedCardIdsInOrder()
     : [id];
   const selected = new Set(ids);
@@ -1768,7 +2047,7 @@ els.cardsGrid.addEventListener('dragstart', (e) => {
   for (const cid of ids) {
     if (!state.cachedPngIds.has(cid)) api.prioritizePng?.(cid);
   }
-  if (dragPill || !canMoveInApp) {
+  if (!canMoveInApp) {
     e.preventDefault();
     e.stopPropagation();
     prepareCardPngs(ids);
@@ -1781,7 +2060,7 @@ els.cardsGrid.addEventListener('dragstart', (e) => {
 });
 els.cardsGrid.addEventListener('dragend', (e) => {
   if (draggedCards?.uncachedFallback && e.dataTransfer?.dropEffect === 'none') {
-    showToast('Rendering full-res PNG — wait a moment for "Drag PNG" to be ready, then drag straight onto Canva!', 4200);
+    showToast('Rendering full-res PNG — wait a moment, then drag the card straight onto Canva!', 4200);
   }
   endCardDrag();
 });
@@ -2114,7 +2393,7 @@ els.cardsGrid.addEventListener('keydown', (e) => {
 });
 
 els.cardsGrid.addEventListener('focusout', (e) => {
-  const menu = e.target.closest('.print-menu');
+  const menu = e.target.closest('.print-menu, .card-more-menu');
   if (menu && e.relatedTarget && !menu.contains(e.relatedTarget) && e.relatedTarget !== menu.previousElementSibling && menu.matches(':popover-open')) {
     menu.hidePopover();
   }
@@ -2197,19 +2476,16 @@ document.getElementById('choose-download-directory').addEventListener('click', a
 
 els.cardsGrid.addEventListener('click', async (e) => {
   if (state.selectionMode) return;
-  const dragPill = e.target.closest('.drag-png-pill');
-  if (dragPill) {
-    const cardId = dragPill.dataset.dragPng;
-    if (!cardId) return;
-    if (state.cachedPngIds.has(cardId)) {
-      showToast('Grab and drag this card or the "Drag PNG" pill straight onto your Canva page!', 3200);
-    } else {
-      await prepareCardPngs([cardId]);
-    }
+  const reorderPill = e.target.closest('[data-reorder-card]');
+  if (reorderPill) {
     return;
   }
   const btn = e.target.closest('[data-action]');
   if (!btn || btn.tagName === 'SELECT') return;
+  const menu = btn.closest('.card-more-menu');
+  if (menu && menu.matches(':popover-open')) {
+    try { menu.hidePopover(); } catch {}
+  }
   const { action, cardId } = btn.dataset;
 
   if (action === 'open') {

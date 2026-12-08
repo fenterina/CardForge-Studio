@@ -658,7 +658,7 @@ class CloudSyncService {
       .join(';');
     const batchesSig = [...this.batches.values()]
       .sort((a, b) => a.id.localeCompare(b.id))
-      .map((b) => `${b.id}|${b.spaceId}|${b.name}|${b.updatedAt || ''}`)
+      .map((b) => `${b.id}|${b.spaceId}|${b.name}|${b.updatedAt || ''}|${Array.isArray(b.cardOrder) ? b.cardOrder.join(',') : ''}`)
       .join(';');
     const cardsSig = [...this.cards.values()]
       .sort((a, b) => a.id.localeCompare(b.id))
@@ -807,6 +807,7 @@ class CloudSyncService {
         spaceId: b.space_id,
         name: b.name,
         description: b.description || '',
+        cardOrder: Array.isArray(b.card_order) ? b.card_order : null,
         createdBy: b.created_by,
         createdAt: b.created_at,
         updatedAt: b.updated_at,
@@ -1073,6 +1074,7 @@ class CloudSyncService {
           spaceId: b.space_id,
           name: b.name,
           description: b.description || '',
+          cardOrder: Array.isArray(b.card_order) ? b.card_order : null,
           createdBy: b.created_by,
           createdAt: b.created_at,
           updatedAt: b.updated_at,
@@ -1269,8 +1271,25 @@ class CloudSyncService {
       return Number.isFinite(t) ? t : 0;
     };
 
+    const customBatch = sort === 'custom' && batchId && batchId !== 'all'
+      ? this.batches.get(batchId)
+      : null;
+    const customIndex = customBatch && Array.isArray(customBatch.cardOrder)
+      ? new Map(customBatch.cardOrder.map((id, i) => [id, i]))
+      : null;
+
     filtered.sort((a, b) => {
       switch (sort) {
+        case 'custom': {
+          if (customIndex) {
+            const ia = customIndex.has(a.id) ? customIndex.get(a.id) : -1;
+            const ib = customIndex.has(b.id) ? customIndex.get(b.id) : -1;
+            if (ia !== -1 && ib !== -1) return ia - ib;
+            if (ia === -1 && ib !== -1) return -1;
+            if (ia !== -1 && ib === -1) return 1;
+          }
+          return timeOf(b.createdAt) - timeOf(a.createdAt);
+        }
         case 'created-asc':
           return timeOf(a.createdAt) - timeOf(b.createdAt);
         case 'created-desc':
@@ -1286,6 +1305,56 @@ class CloudSyncService {
     });
 
     return filtered;
+  }
+
+  async reorderCards(batchId, orderedCardIds = []) {
+    const batch = this.batches.get(batchId);
+    if (!batch) throw new Error('Shared batch not found.');
+    if (!this.canEditSpace(batch.spaceId)) {
+      throw new Error('You have view-only access in this Shared Space.');
+    }
+    const cleanIds = Array.isArray(orderedCardIds)
+      ? [...new Set(orderedCardIds.map((id) => String(id || '').trim()).filter(Boolean))]
+      : [];
+    if (!cleanIds.length) return { reordered: false };
+
+    const batchCardIds = new Set(
+      [...this.cards.values()].filter((c) => c.batchId === batchId).map((c) => c.id)
+    );
+    if (!batchCardIds.size) return { reordered: false };
+
+    const nextOrder = [];
+    const seen = new Set();
+    for (const id of cleanIds) {
+      if (batchCardIds.has(id) && !seen.has(id)) {
+        nextOrder.push(id);
+        seen.add(id);
+      }
+    }
+    for (const id of Array.isArray(batch.cardOrder) ? batch.cardOrder : []) {
+      if (batchCardIds.has(id) && !seen.has(id)) {
+        nextOrder.push(id);
+        seen.add(id);
+      }
+    }
+    for (const id of batchCardIds) {
+      if (!seen.has(id)) {
+        nextOrder.push(id);
+        seen.add(id);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const { error } = await this.supabase
+      .from('batches')
+      .update({ card_order: nextOrder, updated_at: now })
+      .eq('id', batchId);
+    if (error) throw new Error(error.message);
+
+    batch.cardOrder = nextOrder;
+    batch.updatedAt = now;
+    this.emitLibraryChanged();
+    return { reordered: true, batchId, cardOrder: nextOrder };
   }
 
   // ---- Space Management ----

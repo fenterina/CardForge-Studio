@@ -1615,6 +1615,11 @@ function registerIpc(updates) {
     // "All Works" shows all local cards (Personal/local spaces stay local)
     return store.listCards(filters);
   });
+  ipcMain.handle('cards:reorder', async (_e, { batchId, orderedIds } = {}) => {
+    if (!batchId || batchId === 'all') return { reordered: false };
+    if (cloudSync?.hasBatch(batchId)) return cloudSync.reorderCards(batchId, orderedIds);
+    return store.reorderCards(batchId, orderedIds);
+  });
   ipcMain.handle('cards:create', async (_e, spec) => {
     if ((spec?.batchId && cloudSync?.hasBatch(spec.batchId)) || (spec?.spaceId && cloudSync?.hasSpace(spec.spaceId))) {
       return cloudSync.createCard(spec);
