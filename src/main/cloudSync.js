@@ -117,7 +117,7 @@ function isAuthRejectionError(error) {
 }
 
 class CloudSyncService {
-  constructor({ rootDir, store, safeStorage = null, nativeImage = null, autoSyncIntervalMs = 60000, onLibraryChanged = () => {}, onAuthChanged = () => {}, onPresenceChanged = () => {} }) {
+  constructor({ rootDir, store, safeStorage = null, nativeImage = null, autoSyncIntervalMs = 60000, onLibraryChanged = () => {}, onAuthChanged = () => {}, onPresenceChanged = () => {}, onCardsDeleted = () => {}, onCloudSnapshotSynced = () => {} }) {
     this.rootDir = rootDir;
     this.store = store;
     this.safeStorage = safeStorage;
@@ -126,6 +126,8 @@ class CloudSyncService {
     this.onLibraryChanged = onLibraryChanged;
     this.onAuthChanged = onAuthChanged;
     this.onPresenceChanged = onPresenceChanged;
+    this.onCardsDeleted = onCardsDeleted;
+    this.onCloudSnapshotSynced = onCloudSnapshotSynced;
 
     this.sessionFile = path.join(rootDir, 'cloud-session.dat');
     this.cacheDir = path.join(rootDir, 'cloud-cache');
@@ -809,11 +811,32 @@ class CloudSyncService {
       });
     }
 
+    const prevCards = [...this.cards.values()];
     this.cards.clear();
     for (const row of cardsRes.data || []) {
       if (!this.batches.has(row.batch_id)) continue;
       this.cards.set(row.id, mapCardRow(row));
     }
+
+    const removedOrReplaced = [];
+    const removedCardIds = [];
+    for (const prev of prevCards) {
+      const next = this.cards.get(prev.id);
+      if (!next) {
+        removedOrReplaced.push(prev);
+        removedCardIds.push(prev.id);
+      } else if ((prev.artKey && prev.artKey !== next.artKey) || (prev.thumbKey && prev.thumbKey !== next.thumbKey)) {
+        removedOrReplaced.push({
+          artKey: prev.artKey !== next.artKey ? prev.artKey : null,
+          thumbKey: prev.thumbKey !== next.thumbKey ? prev.thumbKey : null,
+        });
+      }
+    }
+    if (removedOrReplaced.length) this.cleanupCachedMedia(removedOrReplaced);
+    if (removedCardIds.length) {
+      try { this.onCardsDeleted(removedCardIds); } catch {}
+    }
+    try { this.onCloudSnapshotSynced([...this.cards.keys()]); } catch {}
 
     this.offline = false;
     this.hasLiveSynced = true;
@@ -991,8 +1014,16 @@ class CloudSyncService {
       for (const [bid, b] of this.batches.entries()) {
         if (b.spaceId === spaceId) this.batches.delete(bid);
       }
+      const removedCards = [];
       for (const [cid, c] of this.cards.entries()) {
-        if (c.spaceId === spaceId) this.cards.delete(cid);
+        if (c.spaceId === spaceId) {
+          removedCards.push(c);
+          this.cards.delete(cid);
+        }
+      }
+      if (removedCards.length) {
+        this.cleanupCachedMedia(removedCards);
+        try { this.onCardsDeleted(removedCards.map((c) => c.id)); } catch {}
       }
       this.syncSubscriptions();
     } else if (payload.new) {
@@ -1019,8 +1050,16 @@ class CloudSyncService {
       const id = payload.old?.id;
       if (id) {
         this.batches.delete(id);
+        const removedCards = [];
         for (const [cid, c] of this.cards.entries()) {
-          if (c.batchId === id) this.cards.delete(cid);
+          if (c.batchId === id) {
+            removedCards.push(c);
+            this.cards.delete(cid);
+          }
+        }
+        if (removedCards.length) {
+          this.cleanupCachedMedia(removedCards);
+          try { this.onCardsDeleted(removedCards.map((c) => c.id)); } catch {}
         }
       }
     } else if (payload.new) {
@@ -1044,10 +1083,22 @@ class CloudSyncService {
   handleCardEvent(payload) {
     if (payload.eventType === 'DELETE') {
       const id = payload.old?.id;
-      if (id) this.cards.delete(id);
+      if (id) {
+        const existing = this.cards.get(id);
+        this.cards.delete(id);
+        if (existing) this.cleanupCachedMedia([existing]);
+        try { this.onCardsDeleted([id]); } catch {}
+      }
     } else if (payload.new) {
       const mapped = mapCardRow(payload.new);
+      const prev = this.cards.get(mapped.id);
       this.cards.set(mapped.id, mapped);
+      if (prev && ((prev.artKey && prev.artKey !== mapped.artKey) || (prev.thumbKey && prev.thumbKey !== mapped.thumbKey))) {
+        this.cleanupCachedMedia([{
+          artKey: prev.artKey !== mapped.artKey ? prev.artKey : null,
+          thumbKey: prev.thumbKey !== mapped.thumbKey ? prev.thumbKey : null,
+        }]);
+      }
     }
     this.emitLibraryChanged();
   }
@@ -1336,8 +1387,49 @@ class CloudSyncService {
   }
 
   async deleteSharedSpace(spaceId) {
+    const space = this.spaces.get(spaceId);
+    if (space && space.role !== 'owner' && space.ownerId !== this.user?.id) {
+      throw new Error('Only the space owner can delete a Shared Space.');
+    }
+    const candidateKeys = new Set();
+    const removedCardIds = new Set();
+    for (const c of this.cards.values()) {
+      if (c.spaceId === spaceId) {
+        removedCardIds.add(c.id);
+        if (c.artKey) candidateKeys.add(c.artKey);
+        if (c.thumbKey) candidateKeys.add(c.thumbKey);
+      }
+    }
+    try {
+      const { data: rows } = await this.supabase
+        .from('cards')
+        .select('id, art_key, thumb_key')
+        .eq('space_id', spaceId);
+      for (const r of rows || []) {
+        if (r.id) removedCardIds.add(r.id);
+        if (r.art_key) candidateKeys.add(r.art_key);
+        if (r.thumb_key) candidateKeys.add(r.thumb_key);
+      }
+    } catch {}
+
+    // Delete cards first, then delete R2 / Storage objects WHILE space still exists
+    // (R2 Worker checks can_edit_space(spaceId) against Supabase).
+    const { error: cardsDelErr } = await this.supabase.from('cards').delete().eq('space_id', spaceId);
+    if (cardsDelErr) throw new Error(cardsDelErr.message);
+
+    for (const [cid, c] of this.cards.entries()) {
+      if (c.spaceId === spaceId) this.cards.delete(cid);
+    }
+
+    if (candidateKeys.size) {
+      await this.cleanupUnreferencedMedia([...candidateKeys], { skipDbCheck: true });
+    }
+
     const { error } = await this.supabase.from('spaces').delete().eq('id', spaceId);
     if (error) throw new Error(error.message);
+    if (removedCardIds.size) {
+      try { this.onCardsDeleted([...removedCardIds]); } catch {}
+    }
     await this.refreshAll();
     this.syncSubscriptions();
     this.onAuthChanged(this.getAuthState());
@@ -1411,10 +1503,165 @@ class CloudSyncService {
     }
   }
 
+  async deleteRemoteMediaBatch(objectKeys = []) {
+    const keys = [...new Set((Array.isArray(objectKeys) ? objectKeys : []).filter((k) => typeof k === 'string' && k.trim()))];
+    if (!keys.length) return { deletedKeys: [], failedKeys: [] };
+
+    for (const key of keys) {
+      try {
+        fs.rmSync(this.cacheFilePath(key), { force: true });
+      } catch {}
+    }
+
+    const deletedKeys = [];
+    const failedKeys = [];
+    const r2Url = this.getR2WorkerUrl();
+
+    if (r2Url) {
+      let token = null;
+      try {
+        token = await this.getAccessToken();
+      } catch {
+        return { deletedKeys, failedKeys: keys };
+      }
+      const concurrency = 6;
+      for (let i = 0; i < keys.length; i += concurrency) {
+        const chunk = keys.slice(i, i + concurrency);
+        await Promise.all(
+          chunk.map(async (key) => {
+            try {
+              const encoded = key.split('/').map(encodeURIComponent).join('/');
+              const res = await fetch(`${r2Url}/media/${encoded}`, {
+                method: 'DELETE',
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              if (res.ok || res.status === 404) {
+                deletedKeys.push(key);
+              } else {
+                failedKeys.push(key);
+              }
+            } catch {
+              failedKeys.push(key);
+            }
+          })
+        );
+      }
+      return { deletedKeys, failedKeys };
+    }
+
+    if (this.supabase?.storage) {
+      const batchSize = 50;
+      for (let i = 0; i < keys.length; i += batchSize) {
+        const chunk = keys.slice(i, i + batchSize);
+        try {
+          const { error } = await this.supabase.storage
+            .from(CLOUD_CONFIG.storageBucket)
+            .remove(chunk);
+          if (error) {
+            failedKeys.push(...chunk);
+          } else {
+            deletedKeys.push(...chunk);
+          }
+        } catch {
+          failedKeys.push(...chunk);
+        }
+      }
+    }
+    return { deletedKeys, failedKeys };
+  }
+
+  async cleanupUnreferencedMedia(candidateKeys = [], { skipDbCheck = false } = {}) {
+    const uniqueKeys = [...new Set((Array.isArray(candidateKeys) ? candidateKeys : []).filter((k) => typeof k === 'string' && k.trim()))];
+    if (!uniqueKeys.length) return { deletedKeys: [], failedKeys: [] };
+
+    // 1. Check local in-memory cards first
+    const localRefs = new Set();
+    for (const c of this.cards.values()) {
+      if (c.artKey) localRefs.add(c.artKey);
+      if (c.thumbKey) localRefs.add(c.thumbKey);
+    }
+    let toDelete = uniqueKeys.filter((k) => !localRefs.has(k));
+    if (!toDelete.length) return { deletedKeys: [], failedKeys: [] };
+
+    // 2. Verify against Supabase DB so duplicated cards on other devices never lose shared art/thumbs
+    if (!skipDbCheck && this.supabase) {
+      const bySpace = new Map();
+      const ungrouped = [];
+      for (const key of toDelete) {
+        const m = /^spaces\/([^/]+)\/(art|thumbs)\//.exec(key);
+        if (!m) {
+          ungrouped.push(key);
+          continue;
+        }
+        const [, spaceId, folder] = m;
+        if (!bySpace.has(spaceId)) bySpace.set(spaceId, { art: [], thumbs: [] });
+        bySpace.get(spaceId)[folder].push(key);
+      }
+
+      const safeToDelete = [...ungrouped];
+      for (const [spaceId, group] of bySpace.entries()) {
+        const dbRefs = new Set();
+        let dbCheckFailed = false;
+        try {
+          if (group.art.length) {
+            const { data, error } = await this.supabase
+              .from('cards')
+              .select('art_key')
+              .eq('space_id', spaceId)
+              .in('art_key', group.art);
+            if (error) dbCheckFailed = true;
+            else for (const row of data || []) if (row.art_key) dbRefs.add(row.art_key);
+          }
+          if (!dbCheckFailed && group.thumbs.length) {
+            const { data, error } = await this.supabase
+              .from('cards')
+              .select('thumb_key')
+              .eq('space_id', spaceId)
+              .in('thumb_key', group.thumbs);
+            if (error) dbCheckFailed = true;
+            else for (const row of data || []) if (row.thumb_key) dbRefs.add(row.thumb_key);
+          }
+        } catch {
+          dbCheckFailed = true;
+        }
+        if (dbCheckFailed) continue;
+        for (const k of [...group.art, ...group.thumbs]) {
+          if (!dbRefs.has(k)) safeToDelete.push(k);
+        }
+      }
+      toDelete = safeToDelete;
+    }
+
+    if (!toDelete.length) return { deletedKeys: [], failedKeys: [] };
+    return this.deleteRemoteMediaBatch(toDelete);
+  }
+
   async deleteBatch(batchId) {
     const batch = this.batches.get(batchId);
     if (!batch) throw new Error('Batch not found.');
     if (!this.canEditSpace(batch.spaceId)) throw new Error('You have view-only access in this space.');
+
+    const candidateKeys = new Set();
+    const removedCardIds = new Set();
+    for (const c of this.cards.values()) {
+      if (c.batchId === batchId) {
+        removedCardIds.add(c.id);
+        if (c.artKey) candidateKeys.add(c.artKey);
+        if (c.thumbKey) candidateKeys.add(c.thumbKey);
+      }
+    }
+    try {
+      const { data: rows } = await this.supabase
+        .from('cards')
+        .select('id, art_key, thumb_key')
+        .eq('batch_id', batchId);
+      for (const r of rows || []) {
+        if (r.id) removedCardIds.add(r.id);
+        if (r.art_key) candidateKeys.add(r.art_key);
+        if (r.thumb_key) candidateKeys.add(r.thumb_key);
+      }
+    } catch {}
+
     const { error } = await this.supabase.from('batches').delete().eq('id', batchId);
     if (error) throw new Error(error.message);
     this.batches.delete(batchId);
@@ -1426,8 +1673,15 @@ class CloudSyncService {
       }
     }
     this.cleanupCachedMedia(removedCards);
+    if (candidateKeys.size) {
+      await this.cleanupUnreferencedMedia([...candidateKeys]);
+    }
+    const allRemovedIds = [...removedCardIds];
+    if (allRemovedIds.length) {
+      try { this.onCardsDeleted(allRemovedIds); } catch {}
+    }
     this.emitLibraryChanged();
-    return { deleted: batchId, removedCards: removedCards.length, removedCardIds: removedCards.map((c) => c.id) };
+    return { deleted: batchId, removedCards: allRemovedIds.length, removedCardIds: allRemovedIds };
   }
 
   async moveBatchToSpace(batchId, targetSpaceId, onProgress = () => {}) {
@@ -1443,12 +1697,14 @@ class CloudSyncService {
     }
     // Re-upload/copy media keys under the new space prefix so target space members can read them via RLS
     const batchCards = [...this.cards.values()].filter((c) => c.batchId === batchId);
+    const oldMediaKeys = [];
     const total = batchCards.length;
     let completed = 0;
     onProgress(0, total, 'Moving cards…');
     for (const card of batchCards) {
       const updates = {};
       if (card.artKey) {
+        oldMediaKeys.push(card.artKey);
         const abs = await this.ensureMediaCached(card.artKey);
         const fname = path.basename(card.artKey);
         const ext = path.extname(fname).toLowerCase() || '.png';
@@ -1462,6 +1718,7 @@ class CloudSyncService {
         }
       }
       if (card.thumbKey) {
+        oldMediaKeys.push(card.thumbKey);
         const abs = await this.ensureMediaCached(card.thumbKey);
         const fname = path.basename(card.thumbKey);
         const ext = path.extname(fname).toLowerCase();
@@ -1485,6 +1742,9 @@ class CloudSyncService {
     if (error) throw new Error(error.message);
 
     await this.refreshAll();
+    if (oldMediaKeys.length) {
+      await this.cleanupUnreferencedMedia(oldMediaKeys);
+    }
     this.emitLibraryChanged();
     return { moved: true, spaceName: target.name };
   }
@@ -2007,8 +2267,16 @@ class CloudSyncService {
       .single();
     if (error) throw new Error(error.message);
 
+    const prevArtKey = existing.artKey;
+    const prevThumbKey = existing.thumbKey;
     const mapped = mapCardRow(data);
     this.cards.set(cardId, mapped);
+    const replacedKeys = [];
+    if (prevArtKey && prevArtKey !== mapped.artKey) replacedKeys.push(prevArtKey);
+    if (prevThumbKey && prevThumbKey !== mapped.thumbKey) replacedKeys.push(prevThumbKey);
+    if (replacedKeys.length) {
+      await this.cleanupUnreferencedMedia(replacedKeys);
+    }
     this.emitLibraryChanged();
     return mapped;
   }
@@ -2150,8 +2418,15 @@ class CloudSyncService {
         this.cards.set(row.id, mapCardRow(row));
       }
       if (removableSourceIds.length) {
+        const removedSources = removableSourceIds.map((oldId) => this.cards.get(oldId)).filter(Boolean);
+        const oldKeys = removedSources.flatMap((c) => [c.artKey, c.thumbKey]).filter(Boolean);
         await this.supabase.from('cards').delete().in('id', removableSourceIds);
         for (const oldId of removableSourceIds) this.cards.delete(oldId);
+        this.cleanupCachedMedia(removedSources);
+        if (oldKeys.length) {
+          await this.cleanupUnreferencedMedia(oldKeys);
+        }
+        try { this.onCardsDeleted(removableSourceIds); } catch {}
       }
       movedCount += insertedRows.length;
     }
@@ -2170,12 +2445,21 @@ class CloudSyncService {
     const { error } = await this.supabase.from('cards').delete().in('id', cloudIds);
     if (error) throw new Error(error.message);
     const removedCards = [];
+    const candidateKeys = [];
     for (const id of cloudIds) {
       const c = this.cards.get(id);
-      if (c) removedCards.push(c);
+      if (c) {
+        removedCards.push(c);
+        if (c.artKey) candidateKeys.push(c.artKey);
+        if (c.thumbKey) candidateKeys.push(c.thumbKey);
+      }
       this.cards.delete(id);
     }
     this.cleanupCachedMedia(removedCards);
+    if (candidateKeys.length) {
+      await this.cleanupUnreferencedMedia(candidateKeys);
+    }
+    try { this.onCardsDeleted(cloudIds); } catch {}
     this.emitLibraryChanged();
     return { count: cloudIds.length };
   }

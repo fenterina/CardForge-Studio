@@ -13,6 +13,9 @@ const state = {
   selectionMode: false,
   selectionBusy: false,
   selectionProgress: '',
+  cachedPngIds: new Set(),
+  preparingPngIds: new Set(),
+  hoveredCardId: null,
   browserTabs: [],
   activeBrowserTabId: null,
   currentBrowserUrl: 'https://www.google.com/',
@@ -85,6 +88,9 @@ const els = {
   selectCards: document.getElementById('btn-select-cards'),
   selectAll: document.getElementById('select-all-cards'),
   selectionCount: document.getElementById('selection-count'),
+  copySelected: document.getElementById('btn-copy-selected'),
+  dragSelected: document.getElementById('btn-drag-selected'),
+  dragSelectedLabel: document.getElementById('drag-selected-label'),
   downloadFormat: document.getElementById('download-format'),
   downloadSelected: document.getElementById('btn-download-selected'),
   deleteSelected: document.getElementById('btn-delete-selected'),
@@ -464,6 +470,7 @@ async function refreshData() {
     els.countAll.textContent = String(localCount);
     renderBatches();
     renderCards();
+    syncPngCacheStatus(filteredCards);
   } catch (err) {
     if (version !== refreshVersion) return;
     state.cards = [];
@@ -749,6 +756,29 @@ function renderSelection() {
     option.disabled = !option.value || (sourceBatches.size === 1 && sourceBatches.has(option.value));
   }
   els.moveToBatch.disabled = busy || !count || !Array.from(els.moveToBatch.options).some((option) => !option.disabled);
+  const selectedIds = getSelectedCardIdsInOrder();
+  const allSelectedCached = count > 0 && selectedIds.every((id) => state.cachedPngIds.has(id));
+  const anySelectedPreparing = selectedIds.some((id) => state.preparingPngIds.has(id));
+  if (els.copySelected) {
+    els.copySelected.disabled = busy || count !== 1 || anySelectedPreparing;
+    els.copySelected.title = count === 1
+      ? 'Copy full-resolution PNG to clipboard (Ctrl+C)'
+      : 'Select 1 card to copy to clipboard (use Drag to Canva for multiple cards)';
+  }
+  if (els.dragSelected && els.dragSelectedLabel) {
+    els.dragSelected.disabled = busy || !count || anySelectedPreparing;
+    els.dragSelected.draggable = !busy && allSelectedCached && !anySelectedPreparing;
+    els.dragSelected.classList.toggle('is-ready', allSelectedCached && !anySelectedPreparing);
+    if (anySelectedPreparing) {
+      els.dragSelectedLabel.textContent = 'Preparing PNGs…';
+    } else if (allSelectedCached) {
+      els.dragSelectedLabel.textContent = count === 1 ? 'Drag PNG → Canva' : `Drag ${count} PNGs → Canva`;
+      els.dragSelected.title = 'Grab and drag straight onto your Canva page (full-res lossless PNG)';
+    } else {
+      els.dragSelectedLabel.textContent = count <= 1 ? 'Prep Drag for Canva' : `Prep ${count} PNGs for Canva`;
+      els.dragSelected.title = 'Render full-res lossless PNGs locally so you can drag them straight onto Canva';
+    }
+  }
   els.downloadFormat.disabled = els.downloadSelected.disabled = busy || !downloadable;
   els.downloadSelected.title = count && !downloadable ? 'Choose a print type on a selected card to download it' : 'Download images';
   for (const tile of els.cardsGrid.children) {
@@ -780,10 +810,149 @@ function toggleSelectionMode() {
 }
 
 function tileAction(action, label, card) {
+  const iconId = action === 'copy-image' ? 'copy' : action;
   return `<button type="button" class="tile-btn" data-action="${action}" data-card-id="${escapeHtml(card.id)}"
       title="${label}" aria-label="${label} — ${escapeHtml(card.displayTitle)}">
-    <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-${action}"></use></svg>
+    <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-${iconId}"></use></svg>
   </button>`;
+}
+
+function dragPngPill(card) {
+  const isPreparing = state.preparingPngIds.has(card.id);
+  const isReady = !isPreparing && state.cachedPngIds.has(card.id);
+  const cls = isPreparing ? ' is-preparing' : (isReady ? ' is-ready' : '');
+  const label = isPreparing ? 'Prepping…' : 'Drag PNG';
+  const title = isPreparing
+    ? 'Rendering full-resolution PNG…'
+    : isReady
+      ? 'Drag full-resolution PNG directly onto Canva (or any app)'
+      : 'Click or hover to prepare full-resolution PNG for dragging onto Canva';
+  return `
+    <button type="button" class="drag-png-pill${cls}" data-drag-png="${escapeHtml(card.id)}" draggable="${isReady ? 'true' : 'false'}" title="${title}" aria-label="${title} — ${escapeHtml(card.displayTitle)}">
+      <svg class="drag-pill-icon" aria-hidden="true"><use href="#icon-card-drag"></use></svg>
+      <span>${label}</span>
+    </button>`;
+}
+
+function updateDragPillStates() {
+  for (const pill of els.cardsGrid.querySelectorAll('.drag-png-pill')) {
+    const id = pill.dataset.dragPng;
+    const isPreparing = state.preparingPngIds.has(id);
+    const isReady = !isPreparing && state.cachedPngIds.has(id);
+    pill.classList.toggle('is-preparing', isPreparing);
+    pill.classList.toggle('is-ready', isReady);
+    pill.draggable = isReady;
+    const span = pill.querySelector('span');
+    if (span) span.textContent = isPreparing ? 'Prepping…' : 'Drag PNG';
+    pill.title = isPreparing
+      ? 'Rendering full-resolution PNG…'
+      : isReady
+        ? 'Drag full-resolution PNG directly onto Canva (or any app)'
+        : 'Click or hover to prepare full-resolution PNG for dragging onto Canva';
+  }
+}
+
+async function syncPngCacheStatus(cards = state.cards) {
+  if (!api.getPngCacheStatus) return;
+  try {
+    const ids = (cards || []).map((c) => c.id);
+    if (!ids.length) {
+      state.cachedPngIds.clear();
+      return;
+    }
+    const res = await api.getPngCacheStatus(ids);
+    state.cachedPngIds = new Set(res?.cachedIds || []);
+    updateDragPillStates();
+    renderSelection();
+  } catch {}
+}
+
+function formatByteSize(bytes) {
+  const num = Math.max(0, Number(bytes) || 0);
+  if (num < 1024) return `${num} B`;
+  if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
+  return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function refreshPngCacheStatsUi() {
+  const output = document.getElementById('png-cache-status');
+  const clearBtn = document.getElementById('btn-clear-png-cache');
+  if (!output || !api.getPngCacheStats) return;
+  try {
+    const stats = await api.getPngCacheStats();
+    const count = stats?.count || 0;
+    output.textContent = count
+      ? `${count} ${count === 1 ? 'card' : 'cards'} · ${formatByteSize(stats.totalBytes)} (local only)`
+      : 'Empty (0 B)';
+    if (clearBtn) clearBtn.disabled = count === 0;
+  } catch {
+    output.textContent = 'Unavailable';
+  }
+}
+
+async function prepareCardPngs(ids, { silent = false, showSelectionProgress = false } = {}) {
+  const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter(Boolean))];
+  if (!list.length) return null;
+  const missing = list.filter((id) => !state.cachedPngIds.has(id) && !state.preparingPngIds.has(id));
+  if (!missing.length) {
+    return { readyIds: list.filter((id) => state.cachedPngIds.has(id)), failures: [] };
+  }
+  for (const id of missing) state.preparingPngIds.add(id);
+  if (showSelectionProgress) {
+    state.selectionBusy = true;
+    state.selectionProgress = missing.length === 1 ? 'Preparing PNG…' : `Preparing ${missing.length} PNGs…`;
+  }
+  updateDragPillStates();
+  renderSelection();
+  try {
+    const res = await api.preparePngs(missing);
+    for (const id of res?.readyIds || []) state.cachedPngIds.add(id);
+    if (!silent) {
+      const readyCount = list.filter((id) => state.cachedPngIds.has(id)).length;
+      if (res?.connectionError) {
+        showToast(res.connectionError, 5000);
+      } else if (res?.failures?.length) {
+        showToast(`Prepared ${readyCount} PNG${readyCount === 1 ? '' : 's'} (${res.failures.length} failed).`, 5000);
+      } else if (readyCount === 1) {
+        showToast('Full-res PNG ready — drag the green "Drag PNG" pill straight onto Canva!', 3800);
+      } else if (readyCount > 1) {
+        showToast(`${readyCount} full-res PNGs ready — drag "Drag ${readyCount} PNGs → Canva" straight onto Canva!`, 4500);
+      }
+    }
+    return res;
+  } catch (err) {
+    if (!silent) showToast(err.message || 'Could not prepare full-res PNG', 5000);
+    return null;
+  } finally {
+    for (const id of missing) state.preparingPngIds.delete(id);
+    if (showSelectionProgress) {
+      state.selectionBusy = false;
+      state.selectionProgress = '';
+    }
+    updateDragPillStates();
+    renderSelection();
+  }
+}
+
+async function copyCardPngToClipboard(cardId) {
+  if (!cardId || state.preparingPngIds.has(cardId)) return;
+  const wasCached = state.cachedPngIds.has(cardId);
+  state.preparingPngIds.add(cardId);
+  updateDragPillStates();
+  renderSelection();
+  if (!wasCached) showToast('Rendering full-res PNG for clipboard…', 4000);
+  try {
+    const res = await api.copyCardImage(cardId);
+    state.cachedPngIds.add(cardId);
+    const dims = res?.width && res?.height ? ` (${res.width}×${res.height} PNG)` : '';
+    showToast(`Copied "${res?.title || 'card'}"${dims} — press Ctrl+V in Canva!`, 3600);
+  } catch (err) {
+    showToast(err.message || 'Could not copy card PNG', 5000);
+  } finally {
+    state.preparingPngIds.delete(cardId);
+    updateDragPillStates();
+    renderSelection();
+  }
 }
 
 function printPicker(card) {
@@ -882,6 +1051,7 @@ function renderCards() {
       return `
         <article class="card-tile${state.selectionMode && isSelected ? ' is-selected' : ''}" draggable="${isViewer ? 'false' : 'true'}" data-card-id="${escapeHtml(card.id)}">
           ${presenceHtml}
+          ${dragPngPill(card)}
           ${printPicker(card)}
           <label class="card-pick">
             <input type="checkbox" class="card-checkbox" data-card-id="${escapeHtml(card.id)}" aria-label="Select ${title}" ${isSelected ? 'checked' : ''} />
@@ -911,6 +1081,7 @@ function renderCards() {
               <div class="tile-actions">
                 ${isViewer ? '' : tileAction('details', 'Edit card details', card)}
                 ${isViewer ? '' : tileAction('duplicate', 'Duplicate card', card)}
+                ${tileAction('copy-image', 'Copy full-res PNG to clipboard (Ctrl+V in Canva)', card)}
                 ${tileAction('download', 'Download PNG', card)}
                 ${isViewer ? '' : tileAction('delete', 'Delete card', card)}
               </div>
@@ -1425,14 +1596,56 @@ function endBatchDrag() {
   highlightReorderRow(null);
 }
 
+let hoverPrepTimer = null;
+let hoverPrepCardId = null;
+
+els.cardsGrid.addEventListener('mouseover', (e) => {
+  const tile = e.target.closest('.card-tile');
+  state.hoveredCardId = tile ? tile.dataset.cardId : null;
+
+  const pill = e.target.closest('.drag-png-pill');
+  const nextId = pill ? pill.dataset.dragPng : null;
+  if (nextId !== hoverPrepCardId) {
+    clearTimeout(hoverPrepTimer);
+    hoverPrepCardId = nextId;
+    if (nextId && !state.cachedPngIds.has(nextId) && !state.preparingPngIds.has(nextId) && !state.selectionBusy) {
+      hoverPrepTimer = setTimeout(() => {
+        if (hoverPrepCardId === nextId && !state.cachedPngIds.has(nextId) && !state.preparingPngIds.has(nextId)) {
+          prepareCardPngs([nextId], { silent: true });
+        }
+      }, 280);
+    }
+  }
+});
+
+els.cardsGrid.addEventListener('mouseleave', () => {
+  state.hoveredCardId = null;
+  clearTimeout(hoverPrepTimer);
+  hoverPrepCardId = null;
+});
+
 els.cardsGrid.addEventListener('pointerdown', (e) => {
   const tile = e.target.closest('.card-tile');
   if (!tile) return;
+  if (e.target.closest('.drag-png-pill')) {
+    tile.draggable = false;
+    return;
+  }
   const control = e.target.closest('button, select, input');
   tile.draggable = !control || control.matches('.card-thumb-btn, .card-checkbox');
 });
 
 els.cardsGrid.addEventListener('dragstart', (e) => {
+  const dragPill = e.target.closest('.drag-png-pill');
+  if (dragPill) {
+    e.preventDefault();
+    e.stopPropagation();
+    const cardId = dragPill.dataset.dragPng;
+    if (cardId && state.cachedPngIds.has(cardId)) {
+      api.startCardFileDrag([cardId]);
+    }
+    return;
+  }
   const tile = e.target.closest('.card-tile');
   if (!tile || !tile.draggable || refreshing || state.selectionBusy) {
     e.preventDefault();
@@ -1653,6 +1866,24 @@ api.onDownloadProgress(({ current, total }) => {
   els.selectionCount.textContent = state.selectionProgress;
 });
 
+api.onPngProgress?.(({ current, total }) => {
+  if (state.selectionBusy) {
+    state.selectionProgress = total > 1 ? `Preparing PNG ${current} of ${total}…` : 'Preparing PNG…';
+    els.selectionCount.textContent = state.selectionProgress;
+  }
+});
+
+api.onPngCacheUpdated?.((payload) => {
+  if (payload?.cleared) {
+    state.cachedPngIds.clear();
+  }
+  for (const id of payload?.cachedIds || []) state.cachedPngIds.add(id);
+  for (const id of payload?.removedIds || []) state.cachedPngIds.delete(id);
+  updateDragPillStates();
+  renderSelection();
+  if (els.settingsDialog?.open) refreshPngCacheStatsUi();
+});
+
 async function runLibraryAction(action, ids, format) {
   if (refreshing || state.selectionBusy || !ids.length) return;
   const cardsLabel = ids.length === 1 ? '1 card' : `${ids.length} cards`;
@@ -1694,6 +1925,30 @@ async function runLibraryAction(action, ids, format) {
     await refreshData();
   }
 }
+
+els.copySelected?.addEventListener('click', () => {
+  const ids = getSelectedCardIdsInOrder();
+  if (ids.length === 1) copyCardPngToClipboard(ids[0]);
+});
+
+els.dragSelected?.addEventListener('click', () => {
+  const ids = getSelectedCardIdsInOrder();
+  if (!ids.length) return;
+  const allReady = ids.every((id) => state.cachedPngIds.has(id));
+  if (allReady) {
+    showToast(`Grab and drag this green button straight onto your Canva page (${ids.length} full-res PNG${ids.length === 1 ? '' : 's'})!`, 3600);
+  } else {
+    prepareCardPngs(ids, { showSelectionProgress: true });
+  }
+});
+
+els.dragSelected?.addEventListener('dragstart', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  const ids = getSelectedCardIdsInOrder();
+  if (!ids.length || !ids.every((id) => state.cachedPngIds.has(id))) return;
+  api.startCardFileDrag(ids);
+});
 
 els.downloadSelected.addEventListener('click', () => runLibraryAction('download', getSelectedCardIdsInOrder(), els.downloadFormat.value));
 els.deleteSelected.addEventListener('click', () => runLibraryAction('delete', getSelectedCardIdsInOrder()));
@@ -1759,10 +2014,28 @@ document.getElementById('btn-settings').addEventListener('click', async () => {
   const location = document.getElementById('download-location');
   els.settingsDialog.showModal();
   document.getElementById('settings-error').textContent = '';
+  refreshPngCacheStatsUi();
   try {
     location.textContent = (await api.getAppInfo()).downloadDirectory || 'Choose a folder before your first download.';
   } catch (err) {
     document.getElementById('settings-error').textContent = err.message;
+  }
+});
+
+document.getElementById('btn-clear-png-cache')?.addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    await api.clearPngCache();
+    state.cachedPngIds.clear();
+    updateDragPillStates();
+    renderSelection();
+    await refreshPngCacheStatsUi();
+    showToast('Cleared local PNG drag cache');
+  } catch (err) {
+    showToast(err.message || 'Could not clear PNG cache', 4500);
+  } finally {
+    await refreshPngCacheStatsUi();
   }
 });
 
@@ -1783,6 +2056,17 @@ document.getElementById('choose-download-directory').addEventListener('click', a
 
 els.cardsGrid.addEventListener('click', async (e) => {
   if (state.selectionMode) return;
+  const dragPill = e.target.closest('.drag-png-pill');
+  if (dragPill) {
+    const cardId = dragPill.dataset.dragPng;
+    if (!cardId) return;
+    if (state.cachedPngIds.has(cardId)) {
+      showToast('Grab and drag this green "Drag PNG" pill straight onto your Canva page!', 3200);
+    } else {
+      await prepareCardPngs([cardId]);
+    }
+    return;
+  }
   const btn = e.target.closest('[data-action]');
   if (!btn || btn.tagName === 'SELECT') return;
   const { action, cardId } = btn.dataset;
@@ -1796,6 +2080,8 @@ els.cardsGrid.addEventListener('click', async (e) => {
     await api.duplicateCard(cardId);
     showToast('Card duplicated');
     await refreshData();
+  } else if (action === 'copy-image') {
+    await copyCardPngToClipboard(cardId);
   } else if (action === 'download') {
     await runLibraryAction('download', [cardId], 'png');
   } else if (action === 'delete') {
@@ -2658,6 +2944,21 @@ document.addEventListener('keydown', (e) => {
     closeSpaceMenu();
     for (const id of ['modal-new-card', 'modal-batch', 'modal-space', 'modal-join-space', 'modal-share-space', 'modal-account', 'modal-api']) {
       closeModal(id);
+    }
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !e.shiftKey && !e.altKey && state.view === 'library' && state.modalOpenCount === 0) {
+    const active = document.activeElement;
+    const inEditable = active && (active.matches('input, textarea, select') || active.isContentEditable);
+    const hasTextSelection = Boolean(window.getSelection && window.getSelection().toString());
+    if (!inEditable && !hasTextSelection) {
+      const targetId = state.selectionMode
+        ? (state.selectedCards.size === 1 ? getSelectedCardIdsInOrder()[0] : null)
+        : state.hoveredCardId;
+      if (targetId) {
+        e.preventDefault();
+        copyCardPngToClipboard(targetId);
+        return;
+      }
     }
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't' && state.modalOpenCount === 0) {

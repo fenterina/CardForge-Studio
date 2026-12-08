@@ -111,7 +111,7 @@ async function writeCardImage(directory, title, extension, data) {
   }
 }
 
-async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCard, getMetadata, directory, ids, format, showCollectorInfo = true, onProgress }) {
+async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCard, getMetadata, directory, ids, format, showCollectorInfo = true, onProgress, onCardRendered }) {
   const extension = extensions.get(format);
   if (!extension) throw new Error('Choose PNG, JPEG, or WebP.');
   const worker = new BrowserWindow({
@@ -150,13 +150,17 @@ async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCa
         const prefix = `data:image/${format};base64,`;
         if (!url?.startsWith(prefix)) throw new Error('The image could not be encoded.');
         needsLoad = false;
+        const buffer = Buffer.from(url.slice(prefix.length), 'base64');
         const latest = getMetadata(id);
+        if (typeof onCardRendered === 'function' && latest) {
+          try { onCardRendered({ id, format, buffer, metadata: latest }); } catch {}
+        }
         const folder = printFolder(latest?.printType);
         if (!folder) {
           skippedIds.push(id);
           continue;
         }
-        await writeCardImage(path.join(directory, folder), getDisplayTitle(latest), extension, Buffer.from(url.slice(prefix.length), 'base64'));
+        await writeCardImage(path.join(directory, folder), getDisplayTitle(latest), extension, buffer);
         savedIds.push(id);
       } catch (err) {
         failures.push({ title, message: err.message });
@@ -168,4 +172,52 @@ async function downloadCardImages({ parent, editorUrl, waitForEditorReady, getCa
   return { savedIds, skippedIds, failures, connectionError };
 }
 
-module.exports = { downloadCardImages, writeCardImage };
+async function renderCardPngBuffers({ parent, editorUrl, waitForEditorReady, getCard, ids, showCollectorInfo = true, onProgress = () => {} }) {
+  const worker = new BrowserWindow({
+    parent, show: false,
+    webPreferences: { partition: 'cardforge-download', sandbox: true, backgroundThrottling: false },
+  });
+  worker.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const rendered = [];
+  const failures = [];
+  let connectionError;
+  let needsLoad = true;
+  try {
+    for (const [index, id] of ids.entries()) {
+      if (worker.isDestroyed()) throw new Error('The render window closed.');
+      onProgress(index + 1, ids.length);
+      if (needsLoad) {
+        try {
+          await withTimeout(worker.loadURL(editorUrl), 'Timed out connecting to CardConjurer.');
+          await waitForEditorReady(worker.webContents);
+          needsLoad = false;
+        } catch (err) {
+          connectionError = err.message;
+          break;
+        }
+      }
+      let title = id;
+      try {
+        const card = await getCard(id);
+        if (!card?.cardData) throw new Error('Saved card data is missing.');
+        title = card.displayTitle;
+        const payload = JSON.stringify(JSON.stringify(card.cardData));
+        const script = `(${renderCardImage})(JSON.parse(${payload}), "png", ${Boolean(showCollectorInfo)}, ${fitNewArt})`;
+        needsLoad = true;
+        const url = await withTimeout(worker.webContents.executeJavaScript(script), 'Timed out rendering the card.');
+        const prefix = 'data:image/png;base64,';
+        if (!url?.startsWith(prefix)) throw new Error('The PNG image could not be encoded.');
+        needsLoad = false;
+        const buffer = Buffer.from(url.slice(prefix.length), 'base64');
+        rendered.push({ id, title, buffer });
+      } catch (err) {
+        failures.push({ id, title, message: err.message });
+      }
+    }
+  } finally {
+    if (!worker.isDestroyed()) worker.destroy();
+  }
+  return { rendered, failures, connectionError };
+}
+
+module.exports = { downloadCardImages, renderCardPngBuffers, writeCardImage };

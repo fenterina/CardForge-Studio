@@ -32,6 +32,18 @@
         <rect x="8" y="8" width="12" height="13" rx="2"/>
         <path d="M15 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>
       </symbol>
+      <symbol id="icon-card-copy" viewBox="0 0 24 24">
+        <rect x="9" y="9" width="11" height="12" rx="2"/>
+        <path d="M5 15H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"/>
+      </symbol>
+      <symbol id="icon-card-drag" viewBox="0 0 20 20">
+        <circle cx="7" cy="5.5" r="1.25" fill="currentColor" stroke="none"/>
+        <circle cx="13" cy="5.5" r="1.25" fill="currentColor" stroke="none"/>
+        <circle cx="7" cy="10" r="1.25" fill="currentColor" stroke="none"/>
+        <circle cx="13" cy="10" r="1.25" fill="currentColor" stroke="none"/>
+        <circle cx="7" cy="14.5" r="1.25" fill="currentColor" stroke="none"/>
+        <circle cx="13" cy="14.5" r="1.25" fill="currentColor" stroke="none"/>
+      </symbol>
       <symbol id="icon-card-download" viewBox="0 0 24 24">
         <path d="M12 3v12m-4.5-4.5L12 15l4.5-4.5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>
       </symbol>
@@ -294,6 +306,14 @@
         <select id="move-to-batch" class="select-input" aria-label="Move selected cards to a batch" disabled>
           <option value="">Move to…</option>
         </select>
+        <button id="btn-copy-selected" class="btn btn-secondary" type="button" title="Copy full-res PNG to clipboard (paste into Canva with Ctrl+V)">
+          <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-copy"/></svg>
+          <span>Copy PNG</span>
+        </button>
+        <button id="btn-drag-selected" class="btn btn-secondary drag-canva-btn" type="button" title="Prepare or drag full-res PNGs straight onto Canva">
+          <svg class="drag-pill-icon" aria-hidden="true"><use href="#icon-card-drag"/></svg>
+          <span id="drag-selected-label">Drag to Canva</span>
+        </button>
         <select id="download-format" class="select-input" aria-label="Download image format">
           <option value="png">PNG</option>
           <option value="jpeg">JPEG</option>
@@ -503,6 +523,16 @@
             </div>
           </label>
           <p id="settings-r2-hint" class="field-hint">Leave blank to use Supabase Storage automatically, or paste your Cloudflare R2 Worker URL for 10 GB free image storage.</p>
+        </div>
+        <div class="settings-png-cache">
+          <div class="field">
+            <strong>Local PNG Drag Cache</strong>
+            <div class="png-cache-row">
+              <output id="png-cache-status" aria-live="polite">Checking…</output>
+              <button type="button" id="btn-clear-png-cache" class="btn btn-secondary">Clear cache</button>
+            </div>
+          </div>
+          <p class="field-hint">Stored only on this PC for instant full-res Drag-to-Canva &amp; Copy (never uploaded to Supabase or R2). Auto-wiped when cards are deleted.</p>
         </div>
       <div class="modal-footer">
         <button type="button" id="choose-download-directory" class="btn btn-secondary">Choose folder…</button>

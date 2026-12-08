@@ -98,14 +98,30 @@ contextBridge.exposeInMainWorld('cardForge', {
   },
   chooseDownloadDirectory: () => ipcRenderer.invoke('settings:chooseDownloadDirectory'),
   saveLibraryFilters: (filters) => ipcRenderer.invoke('settings:saveLibraryFilters', filters),
+  getPngCacheStats: () => ipcRenderer.invoke('settings:getPngCacheStats'),
+  clearPngCache: () => ipcRenderer.invoke('settings:clearPngCache'),
   pickArtFile: () => ipcRenderer.invoke('dialog:pickArt'),
   importCardConjurer: (batchId) => ipcRenderer.invoke('dialog:importCardConjurer', batchId),
   exportBatchBundle: (batchId) => ipcRenderer.invoke('dialog:exportBatchBundle', batchId),
   downloadCardImages: (ids, format) => ipcRenderer.invoke('dialog:downloadCardImages', ids, format),
+  getPngCacheStatus: (ids) => ipcRenderer.invoke('cards:getPngCacheStatus', ids),
+  preparePngs: (ids) => ipcRenderer.invoke('cards:preparePngs', ids),
+  copyCardImage: (cardId) => ipcRenderer.invoke('cards:copyImage', cardId),
+  startCardFileDrag: (ids) => ipcRenderer.send('cards:startFileDrag', ids),
   onDownloadProgress: (cb) => {
     const listener = (_evt, progress) => cb(progress);
     ipcRenderer.on('cards:downloadProgress', listener);
     return () => ipcRenderer.removeListener('cards:downloadProgress', listener);
+  },
+  onPngProgress: (cb) => {
+    const listener = (_evt, progress) => cb(progress);
+    ipcRenderer.on('cards:pngProgress', listener);
+    return () => ipcRenderer.removeListener('cards:pngProgress', listener);
+  },
+  onPngCacheUpdated: (cb) => {
+    const listener = (_evt, payload) => cb(payload);
+    ipcRenderer.on('cards:pngCacheUpdated', listener);
+    return () => ipcRenderer.removeListener('cards:pngCacheUpdated', listener);
   },
 
   // Live CardConjurer Editor bridge

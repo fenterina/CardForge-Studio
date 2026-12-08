@@ -919,12 +919,25 @@ textarea:focus-visible {
   color: var(--text-secondary);
 }
 
-.settings-cloud-r2 {
+.settings-cloud-r2,
+.settings-png-cache {
   display: flex;
   flex-direction: column;
   gap: 8px;
   border-top: 1px solid var(--border-strong);
   padding-top: 14px;
+}
+
+.png-cache-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#png-cache-status {
+  color: var(--text-secondary);
+  font-size: 12.5px;
 }
 
 .is-danger-text {
@@ -1365,10 +1378,101 @@ textarea:focus-visible {
 
 .is-selecting .library-main { padding-bottom: 90px; }
 .is-selecting .tile-actions { visibility: hidden; }
+.is-selecting .drag-png-pill { display: none; }
 #move-to-batch { max-width: 160px; }
 .is-selecting .status-select { appearance: none; }
 .is-selecting .card-tile:hover { transform: none; }
 .card-pick { display: none; }
+
+.drag-png-pill {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  background: rgba(18, 18, 22, 0.88);
+  color: #e4e4ea;
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 600;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 140ms var(--ease-smooth), border-color 140ms var(--ease-smooth), background 140ms var(--ease-smooth), color 140ms var(--ease-smooth);
+}
+
+.card-tile:has(.presence-pill) .drag-png-pill {
+  top: 36px;
+}
+
+.card-tile:hover .drag-png-pill,
+.card-tile:focus-within .drag-png-pill,
+.drag-png-pill.is-preparing {
+  opacity: 1;
+}
+
+.drag-png-pill:hover {
+  border-color: var(--accent-hover);
+  color: #fff;
+  background: rgba(24, 24, 30, 0.96);
+}
+
+.drag-png-pill.is-ready {
+  border-color: rgba(74, 222, 128, 0.55);
+  background: rgba(16, 40, 28, 0.92);
+  color: #bbf7d0;
+  cursor: grab;
+}
+
+.drag-png-pill.is-ready:active {
+  cursor: grabbing;
+}
+
+.drag-png-pill.is-ready:hover {
+  border-color: #4ade80;
+  background: rgba(20, 56, 38, 0.96);
+  color: #ecfdf5;
+}
+
+.drag-png-pill.is-preparing {
+  border-color: rgba(167, 139, 250, 0.55);
+  color: #ddd6fe;
+  cursor: wait;
+}
+
+.drag-pill-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.drag-canva-btn.is-ready {
+  border-color: rgba(74, 222, 128, 0.55);
+  background: rgba(20, 56, 38, 0.72);
+  color: #bbf7d0;
+  cursor: grab;
+}
+
+.drag-canva-btn.is-ready:hover:not(:disabled) {
+  border-color: #4ade80;
+  background: rgba(22, 72, 47, 0.9);
+  color: #ecfdf5;
+}
+
+.drag-canva-btn.is-ready:active {
+  cursor: grabbing;
+}
+
+#btn-copy-selected .card-action-icon {
+  width: 15px;
+  height: 15px;
+}
 
 .print-badge {
   position: absolute;

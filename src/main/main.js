@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativeImage, safeStorage, powerMonitor } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativeImage, safeStorage, powerMonitor, clipboard } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -9,7 +9,8 @@ const { CloudSyncService } = require('./cloudSync');
 const { syncNicknameLayout } = require('./nicknameLayout');
 const { fitNewArt } = require('./fitNewArt');
 const { alignFrameLayout, frameLayouts } = require('./frameLayout');
-const { downloadCardImages, writeCardImage } = require('./cardImageExport');
+const { downloadCardImages, renderCardPngBuffers, writeCardImage } = require('./cardImageExport');
+const { CardPngCache, makeCardPngFingerprint } = require('./cardPngCache');
 const { printTypes, printFolder, prepareDownloadDirectory } = require('./printTypes');
 const { startLocalApi, DEFAULT_PORT } = require('./localApi');
 
@@ -28,6 +29,8 @@ let mainWindow = null;
 let editorView = null;
 let store = null;
 let cloudSync = null;
+let pngCache = null;
+let pngRenderQueue = Promise.resolve();
 let apiPort = DEFAULT_PORT;
 let apiServer = null;
 let editorVisible = false;
@@ -445,7 +448,7 @@ function hydrateArtSource(cardData) {
   return clone;
 }
 
-async function captureEditorSnapshot(maxThumbWidth = 420) {
+async function captureEditorSnapshot(maxThumbWidth = 420, includeFullPng = false) {
   await waitForEditorReady();
   return editorView.webContents.executeJavaScript(`
     (async () => {
@@ -519,9 +522,20 @@ async function captureEditorSnapshot(maxThumbWidth = 420) {
         thumbDataUrl = null;
       }
 
+      let fullPngDataUrl = null;
+      if (${Boolean(includeFullPng)}) {
+        try {
+          fullPngDataUrl = srcCanvas.toDataURL('image/png');
+        } catch (e) {
+          fullPngDataUrl = null;
+        }
+      }
+
       return {
         cardData: cleanCard,
         thumbDataUrl,
+        fullPngDataUrl,
+        showCollectorInfo: localStorage.getItem('enableCollectorInfo') !== 'false',
         title: (cleanCard.text && cleanCard.text.title && cleanCard.text.title.text) || '',
       };
     })()
@@ -1303,7 +1317,10 @@ function registerIpc(updates) {
         },
       });
       // Safe cleanup of local batch copy only AFTER cloud upload succeeded
-      store.deleteBatch(batchId, { removeCards: true });
+      const removedBatch = store.deleteBatch(batchId, { removeCards: true });
+      if (Array.isArray(removedBatch?.removedCardIds) && removedBatch.removedCardIds.length) {
+        pngCache?.remove(removedBatch.removedCardIds);
+      }
       return { moved: true, kind: 'shared', ...published };
     }
 
@@ -1411,6 +1428,9 @@ function registerIpc(updates) {
     const res = cloudSync?.hasBatch(id)
       ? await cloudSync.deleteBatch(id)
       : store.deleteBatch(id, { removeCards: true });
+    if (Array.isArray(res?.removedCardIds) && res.removedCardIds.length) {
+      pngCache?.remove(res.removedCardIds);
+    }
     if (activeCardId && Array.isArray(res?.removedCardIds) && res.removedCardIds.includes(activeCardId)) {
       activeCardId = null;
       activeCardRevision = null;
@@ -1478,6 +1498,7 @@ function registerIpc(updates) {
           // Remove local copies ONLY after cloud upload succeeds
           const movedLocalIds = localCards.map((c) => c.id);
           store.deleteCards(movedLocalIds);
+          pngCache?.remove(movedLocalIds);
           if (activeCardId && movedLocalIds.includes(activeCardId)) {
             const idx = movedLocalIds.indexOf(activeCardId);
             activeCardId = uploaded.cardIds?.[idx] || null;
@@ -1542,6 +1563,7 @@ function registerIpc(updates) {
       const res = store.deleteCards(localIds, batchId);
       count += res.count || 0;
     }
+    pngCache?.remove(ids);
     if (ids.includes(activeCardId)) {
       activeCardId = null;
       activeCardRevision = null;
@@ -1579,6 +1601,190 @@ function registerIpc(updates) {
   ipcMain.handle('settings:saveLibraryFilters', (_e, { style, status, sort }) => {
     store.saveSettings({ libraryFilters: { style, status, sort } });
   });
+  ipcMain.handle('settings:getPngCacheStats', () => pngCache ? pngCache.stats() : { count: 0, totalBytes: 0, maxBytes: 0 });
+  ipcMain.handle('settings:clearPngCache', () => {
+    const stats = pngCache ? pngCache.clear() : { count: 0, totalBytes: 0, maxBytes: 0 };
+    mainWindow?.webContents.send('cards:pngCacheUpdated', { cleared: true, stats });
+    return stats;
+  });
+
+  async function getEditorShowCollectorInfo() {
+    const editor = editorView?.webContents;
+    if (editor && !editor.isDestroyed() && editor.getURL().startsWith(CARDCONJURER_URL)) {
+      try {
+        return await editor.executeJavaScript("localStorage.getItem('enableCollectorInfo') !== 'false'");
+      } catch {}
+    }
+    return true;
+  }
+
+  function getCardMetaById(id, localCardsMap = null) {
+    if (cloudSync?.hasCard(id)) return cloudSync.cards.get(id);
+    if (localCardsMap) return localCardsMap.get(id) || null;
+    return store.readIndex().cards.find((card) => card.id === id) || null;
+  }
+
+  async function getCardForRender(id) {
+    const card = cloudSync?.hasCard(id) ? await cloudSync.getCard(id) : store.getCard(id);
+    if (card?.cardData) card.cardData = hydrateArtSource(card.cardData);
+    return card;
+  }
+
+  function enqueuePngRender(task) {
+    const run = pngRenderQueue.then(task, task);
+    pngRenderQueue = run.catch(() => {});
+    return run;
+  }
+
+  async function ensureCardsCachedAsPng(ids, { onProgress = () => {} } = {}) {
+    const uniqueIds = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
+    if (!uniqueIds.length) {
+      return { readyIds: [], filePaths: [], failures: [], connectionError: null, stats: pngCache.stats() };
+    }
+    return enqueuePngRender(async () => {
+      const showCollectorInfo = await getEditorShowCollectorInfo();
+      const localCardsMap = new Map(store.readIndex().cards.map((card) => [card.id, card]));
+      const missingIds = [];
+      const cachedMap = new Map();
+
+      for (const id of uniqueIds) {
+        const meta = getCardMetaById(id, localCardsMap);
+        if (!meta) continue;
+        const fp = makeCardPngFingerprint(meta, showCollectorInfo);
+        const existingPath = pngCache.getValidPath(id, fp, { touch: true });
+        if (existingPath) {
+          cachedMap.set(id, existingPath);
+        } else {
+          missingIds.push(id);
+        }
+      }
+
+      let failures = [];
+      let connectionError = null;
+      const newlyCachedIds = [];
+
+      if (missingIds.length) {
+        const result = await renderCardPngBuffers({
+          parent: mainWindow,
+          editorUrl: CARDCONJURER_URL,
+          waitForEditorReady,
+          getCard: getCardForRender,
+          ids: missingIds,
+          showCollectorInfo,
+          onProgress,
+        });
+        failures = result.failures;
+        connectionError = result.connectionError;
+
+        const latestLocalMap = new Map(store.readIndex().cards.map((card) => [card.id, card]));
+        for (const item of result.rendered) {
+          const latestMeta = getCardMetaById(item.id, latestLocalMap);
+          if (!latestMeta) continue;
+          const fp = makeCardPngFingerprint(latestMeta, showCollectorInfo);
+          const stored = pngCache.put(item.id, {
+            fingerprint: fp,
+            displayTitle: getDisplayTitle(latestMeta),
+            pngBuffer: item.buffer,
+          });
+          cachedMap.set(item.id, stored.filePath);
+          newlyCachedIds.push(item.id);
+        }
+      }
+
+      const readyIds = uniqueIds.filter((id) => cachedMap.has(id));
+      const filePaths = readyIds.map((id) => cachedMap.get(id));
+      const stats = pngCache.stats();
+      if (newlyCachedIds.length) {
+        mainWindow?.webContents.send('cards:pngCacheUpdated', { cachedIds: newlyCachedIds, stats });
+      }
+      return { readyIds, filePaths, failures, connectionError, stats };
+    });
+  }
+
+  ipcMain.handle('cards:getPngCacheStatus', async (_e, ids = []) => {
+    if (!pngCache) return { cachedIds: [], stats: { count: 0, totalBytes: 0, maxBytes: 0 } };
+    const showCollectorInfo = await getEditorShowCollectorInfo();
+    const localCardsMap = new Map(store.readIndex().cards.map((card) => [card.id, card]));
+    const metas = (Array.isArray(ids) ? ids : [])
+      .map((id) => getCardMetaById(id, localCardsMap))
+      .filter(Boolean);
+    return {
+      cachedIds: pngCache.getCachedIds(metas, showCollectorInfo),
+      stats: pngCache.stats(),
+    };
+  });
+
+  ipcMain.handle('cards:preparePngs', async (_e, ids = []) => {
+    const list = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
+    if (!list.length) throw new Error('Select at least one card.');
+    return ensureCardsCachedAsPng(list, {
+      onProgress: (current, total) => {
+        mainWindow?.webContents.send('cards:pngProgress', { current, total });
+      },
+    });
+  });
+
+  ipcMain.handle('cards:copyImage', async (_e, cardId) => {
+    if (!cardId) throw new Error('Choose a card to copy.');
+    const meta = getCardMetaById(cardId);
+    if (!meta) throw new Error('Card not found.');
+    const res = await ensureCardsCachedAsPng([cardId], {
+      onProgress: (current, total) => {
+        mainWindow?.webContents.send('cards:pngProgress', { current, total });
+      },
+    });
+    if (!res.filePaths.length) {
+      const reason = res.connectionError || res.failures[0]?.message || 'Could not render full-resolution PNG.';
+      throw new Error(reason);
+    }
+    const pngBuffer = fs.readFileSync(res.filePaths[0]);
+    const image = nativeImage.createFromBuffer(pngBuffer, { scaleFactor: 1.0 });
+    if (image.isEmpty()) {
+      throw new Error('Rendered PNG image could not be decoded for clipboard.');
+    }
+    clipboard.writeImage(image);
+    const size = image.getSize();
+    return {
+      ok: true,
+      cardId,
+      title: getDisplayTitle(meta),
+      width: size.width,
+      height: size.height,
+    };
+  });
+
+  ipcMain.on('cards:startFileDrag', (event, ids) => {
+    try {
+      if (!pngCache) return;
+      const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter(Boolean))];
+      if (!list.length) return;
+      const localCardsMap = new Map(store.readIndex().cards.map((card) => [card.id, card]));
+      const filePaths = [];
+      for (const id of list) {
+        const meta = getCardMetaById(id, localCardsMap);
+        if (!meta) continue;
+        // Try both collectorInfo true & false to stay synchronous inside dragstart
+        const p =
+          pngCache.getValidPath(id, makeCardPngFingerprint(meta, true), { touch: true }) ||
+          pngCache.getValidPath(id, makeCardPngFingerprint(meta, false), { touch: true });
+        if (p) filePaths.push(p);
+      }
+      if (!filePaths.length) return;
+
+      let icon = nativeImage.createFromPath(filePaths[0]);
+      if (!icon.isEmpty()) {
+        icon = icon.resize({ width: 92, quality: 'good' });
+      } else {
+        icon = nativeImage.createFromPath(path.join(__dirname, '..', '..', 'assets', 'icon.png'));
+      }
+      if (filePaths.length === 1) {
+        event.sender.startDrag({ file: filePaths[0], icon });
+      } else {
+        event.sender.startDrag({ file: filePaths[0], files: filePaths, icon });
+      }
+    } catch {}
+  });
+
   let downloading = false;
   ipcMain.handle('dialog:downloadCardImages', async (_e, ids, format) => {
     if (downloading) throw new Error('A download is already in progress.');
@@ -1593,21 +1799,23 @@ function registerIpc(updates) {
       const directory = await resolveDownloadDirectory();
       if (!directory) return { canceled: true };
       // The download window has its own storage. Carry over the editor's visibility preference.
-      const editor = editorView?.webContents;
-      const showCollectorInfo = editor && !editor.isDestroyed() && editor.getURL().startsWith(CARDCONJURER_URL)
-        ? await editor.executeJavaScript("localStorage.getItem('enableCollectorInfo') !== 'false'")
-        : true;
+      const showCollectorInfo = await getEditorShowCollectorInfo();
       const { savedIds, skippedIds, failures, connectionError } = await downloadCardImages({
         parent: mainWindow, editorUrl: CARDCONJURER_URL, waitForEditorReady,
         directory, ids: selected, format, showCollectorInfo,
         getMetadata: (id) => (cloudSync?.hasCard(id) ? cloudSync.cards.get(id) : store.readIndex().cards.find((card) => card.id === id)),
-        getCard: async (id) => {
-          const card = cloudSync?.hasCard(id) ? await cloudSync.getCard(id) : store.getCard(id);
-          if (card?.cardData) card.cardData = hydrateArtSource(card.cardData);
-          return card;
+        getCard: getCardForRender,
+        onCardRendered: ({ id, format: renderedFmt, buffer, metadata }) => {
+          if (renderedFmt === 'png' && pngCache && metadata) {
+            const fp = makeCardPngFingerprint(metadata, showCollectorInfo);
+            pngCache.put(id, { fingerprint: fp, displayTitle: getDisplayTitle(metadata), pngBuffer: buffer });
+          }
         },
         onProgress: (current, total) => mainWindow?.webContents.send('cards:downloadProgress', { current, total }),
       });
+      if (format === 'png' && savedIds.length && pngCache) {
+        mainWindow?.webContents.send('cards:pngCacheUpdated', { cachedIds: savedIds, stats: pngCache.stats() });
+      }
       const failedCount = selected.length - skippedIds.length - savedIds.length;
       if (failedCount && mainWindow) {
         const details = failures.map(({ title, message }) => `${title} — ${message}`);
@@ -1756,7 +1964,7 @@ function registerIpc(updates) {
       printType = printTypes.some((t) => t.id === picked) ? picked : null;
       if (!printType) return null;
     }
-    const snap = await captureEditorSnapshot(420);
+    const snap = await captureEditorSnapshot(420, true);
     const current = findTarget();
     if (initialActiveId !== activeCardId || (targetId && !current)) {
       throw new Error('The active card changed. Try saving again.');
@@ -1824,6 +2032,21 @@ function registerIpc(updates) {
       });
       activeCardId = saved.id;
       activeCardRevision = null;
+    }
+    if (pngCache && typeof snap.fullPngDataUrl === 'string' && snap.fullPngDataUrl.startsWith('data:image/png;base64,')) {
+      try {
+        const pngBuffer = Buffer.from(snap.fullPngDataUrl.slice('data:image/png;base64,'.length), 'base64');
+        const fp = makeCardPngFingerprint(saved, snap.showCollectorInfo !== false);
+        pngCache.put(saved.id, {
+          fingerprint: fp,
+          displayTitle: saved.displayTitle,
+          pngBuffer,
+        });
+        mainWindow?.webContents.send('cards:pngCacheUpdated', {
+          cachedIds: [saved.id],
+          stats: pngCache.stats(),
+        });
+      } catch {}
     }
     mainWindow?.webContents.send('editor:cardChanged', {
       cardId: saved.id,
@@ -2001,6 +2224,11 @@ app.whenReady().then(async () => {
     : null;
 
   store = new LibraryStore(libraryDir, seedDir);
+  pngCache = new CardPngCache(path.join(libraryDir, 'png-cache'));
+  try {
+    const localIds = store.readIndex().cards.map((c) => c.id);
+    pngCache.pruneMissing(localIds, { idPrefix: 'card_' });
+  } catch {}
   cloudSync = new CloudSyncService({
     rootDir: libraryDir,
     store,
@@ -2009,6 +2237,20 @@ app.whenReady().then(async () => {
     onLibraryChanged: () => mainWindow?.webContents.send('library:changed'),
     onAuthChanged: (auth) => mainWindow?.webContents.send('cloud:authChanged', auth),
     onPresenceChanged: (presence) => mainWindow?.webContents.send('cloud:presenceChanged', presence),
+    onCardsDeleted: (deletedIds) => {
+      if (pngCache && Array.isArray(deletedIds) && deletedIds.length) {
+        pngCache.remove(deletedIds);
+        mainWindow?.webContents.send('cards:pngCacheUpdated', {
+          removedIds: deletedIds,
+          stats: pngCache.stats(),
+        });
+      }
+    },
+    onCloudSnapshotSynced: (cloudCardIds) => {
+      if (pngCache && Array.isArray(cloudCardIds)) {
+        pngCache.pruneMissing(cloudCardIds, { idPrefix: 'ccard_' });
+      }
+    },
   });
   const initialSettings = store.getSettings();
   editorZoomFactor = clampEditorZoom(initialSettings.editorZoom ?? 1.0);
