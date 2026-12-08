@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "batches": [
+    {
+      "id": "batch_b11b2bdd4c",
+      "name": "Batch 12.1.0 (Samples)",
+      "description": "",
+      "createdAt": "2026-12-03T13:48:40.688Z",
+      "updatedAt": "2026-12-03T13:48:40.699Z"
+    },
+    {
+      "id": "batch_default",
+      "name": "Default Batch",
+      "description": "General custom card orders",
+      "createdAt": "2026-12-03T13:48:40.683Z",
+      "updatedAt": "2026-12-03T13:48:40.684Z"
+    }
+  ],
+  "cards": [
+    {
+      "id": "card_ce4cb8bd25",
+      "batchId": "batch_b11b2bdd4c",
+      "title": "Wally",
+      "type": "Creature â€” Dog",
+      "mana": "{1}{g}{w}",
+      "pt": "3/4",
+      "style": "standard",
+      "colors": [
+        "M"
+      ],
+      "status": "draft",
+      "customer": "",
+      "notes": "",
+      "artFile": null,
+      "thumbFile": "card_ce4cb8bd25.png",
+      "createdAt": "2026-12-03T13:48:40.699Z",
+      "updatedAt": "2026-12-03T13:48:40.699Z"
+    },
+    {
+      "id": "card_25803804b6",
+      "batchId": "batch_b11b2bdd4c",
+      "title": "Gideon, Mighty Little Man",
+      "type": "Legendary Creature â€” Human Warrior",
+      "mana": "{1}{r}{w}{g}",
+      "pt": "3/3",
+      "style": "fullart",
+      "colors": [
+        "R"
+      ],
+      "status": "draft",
+      "customer": "",
+      "notes": "",
+      "artFile": null,
+      "thumbFile": "card_25803804b6.png",
+      "createdAt": "2026-12-03T13:48:40.695Z",
+      "updatedAt": "2026-12-03T13:48:40.695Z"
+    },
+    {
+      "id": "card_e1f32a04a0",
+      "batchId": "batch_b11b2bdd4c",
+      "title": "Bosley & Blue, Partners in Paws",
+      "type": "Legendary Creature â€” Dog",
+      "mana": "{2}{g}{w}",
+      "pt": "4/4",
+      "style": "borderless",
+      "colors": [
+        "M"
+      ],
+      "status": "draft",
+      "customer": "",
+      "notes": "",
+      "artFile": null,
+      "thumbFile": "card_e1f32a04a0.png",
+      "createdAt": "2026-12-03T13:48:40.691Z",
+      "updatedAt": "2026-12-03T13:48:40.691Z"
+    }
+  ]
+}

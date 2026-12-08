@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * CardForge Studio CLI — Add cards or batches directly without a browser.
- * Works whether CardForge Studio is currently running (live updates via local API)
+ * Works whether CardForge Studio is currently running (live updates via authenticated local API)
  * OR closed (writes straight to the local library directory on disk).
  *
  * Usage:
@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { LibraryStore } = require('../src/main/libraryStore.js');
+const { readValidatedImageFile } = require('../src/main/imageValidation.js');
 
 function readPointer() {
   const p = path.join(os.homedir(), '.cardforge-studio.json');
@@ -24,22 +25,38 @@ function readPointer() {
     } catch {}
   }
   return {
-    libraryDir: path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'library'),
+    libraryDir: path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'dev-library'),
     apiUrl: 'http://127.0.0.1:47821',
+    apiToken: process.env.CARDFORGE_API_TOKEN || '',
   };
 }
 
-async function tryApi(apiUrl, method, route, body) {
-  const res = await fetch(`${apiUrl}${route}`, {
+async function tryApi(ptr, method, route, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  const token = ptr.apiToken || process.env.CARDFORGE_API_TOKEN || '';
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(`${ptr.apiUrl}${route}`, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(3000),
+    signal: AbortSignal.timeout(5000),
   });
   if (!res.ok) {
     throw new Error(`API ${res.status}: ${await res.text()}`);
   }
   return res.json();
+}
+
+function prepareSpecForHttp(spec, batchId) {
+  const next = { ...spec, ...(batchId ? { batchId } : {}) };
+  if (next.artPath) {
+    const { buffer, contentType } = readValidatedImageFile(next.artPath);
+    next.artDataUrl = `data:${contentType};base64,${buffer.toString('base64')}`;
+    delete next.artPath;
+  }
+  return next;
 }
 
 async function main() {
@@ -61,7 +78,7 @@ async function main() {
   // Prefer live API if app is open
   let apiAlive = false;
   try {
-    const h = await tryApi(ptr.apiUrl, 'GET', '/api/health');
+    const h = await tryApi(ptr, 'GET', '/api/health');
     apiAlive = Boolean(h.ok);
   } catch {
     apiAlive = false;
@@ -70,22 +87,22 @@ async function main() {
   if (apiAlive) {
     let batchId = null;
     if (batchName) {
-      const { batches } = await tryApi(ptr.apiUrl, 'GET', '/api/batches');
+      const { batches } = await tryApi(ptr, 'GET', '/api/batches');
       const found = batches.find((b) => b.name.toLowerCase() === batchName.toLowerCase());
       if (found) {
         batchId = found.id;
       } else {
-        const { batch } = await tryApi(ptr.apiUrl, 'POST', '/api/batches', { name: batchName });
+        const { batch } = await tryApi(ptr, 'POST', '/api/batches', { name: batchName });
         batchId = batch.id;
       }
     }
-    const payload = specs.map((s) => ({ ...s, ...(batchId ? { batchId } : {}) }));
-    const res = await tryApi(ptr.apiUrl, 'POST', '/api/cards', payload);
+    const payload = specs.map((s) => prepareSpecForHttp(s, batchId));
+    const res = await tryApi(ptr, 'POST', '/api/cards', payload);
     const created = res.cards || [res.card];
     console.log(`Added ${created.length} card(s) live to CardForge Studio (${ptr.apiUrl}):`);
     for (const c of created) console.log(`  - ${c.title} (${c.id})`);
     if (shouldOpen && created[0]) {
-      await tryApi(ptr.apiUrl, 'POST', `/api/cards/${created[0].id}/open`);
+      await tryApi(ptr, 'POST', `/api/cards/${created[0].id}/open`);
       console.log(`Opened "${created[0].title}" in Studio Editor.`);
     }
     return;

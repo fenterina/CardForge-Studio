@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativeImage, safeStorage, powerMonitor, clipboard } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativeImage, safeStorage, powerMonitor, clipboard, session } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -15,6 +15,7 @@ const { printTypes, printFolder, prepareDownloadDirectory } = require('./printTy
 const { startLocalApi, DEFAULT_PORT } = require('./localApi');
 const { EditorSessionGuard } = require('./editorSessionGuard');
 const { isEditorAccessAuthorized, assertEditorAccess } = require('./editorAuthGate');
+const { createPermissionController } = require('./permissionPolicy');
 
 const TOPBAR_HEIGHT = 38;
 const BROWSER_TABS_HEIGHT = 34;
@@ -39,6 +40,9 @@ let prewarmPaused = false;
 let prewarmRunning = false;
 let apiPort = DEFAULT_PORT;
 let apiServer = null;
+let apiToken = null;
+const approvedArtPaths = new Set();
+let showCustomDialogFn = null;
 let editorVisible = false;
 let browserVisible = false;
 let editorReady = false;
@@ -102,10 +106,17 @@ function resolveLibraryDir() {
   if (app.isPackaged) {
     return path.join(app.getPath('userData'), 'library');
   }
-  return path.join(__dirname, '..', '..', 'library');
+  // Keep dev working data completely separate from seed-library/ so installers never bundle dev/customer work
+  return path.join(__dirname, '..', '..', 'dev-library');
 }
 
-function writePointerFile(libraryDir, port) {
+function resolveSeedDir() {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'seed-library')
+    : path.join(__dirname, '..', '..', 'seed-library');
+}
+
+function writePointerFile(libraryDir, port, token) {
   try {
     const pointerPath = path.join(os.homedir(), '.cardforge-studio.json');
     fs.writeFileSync(
@@ -115,16 +126,42 @@ function writePointerFile(libraryDir, port) {
           app: 'CardForge Studio',
           libraryDir,
           apiUrl: `http://127.0.0.1:${port}`,
+          apiToken: token || '',
           updatedAt: new Date().toISOString(),
         },
         null,
         2
       ),
-      'utf8'
+      { encoding: 'utf8', mode: 0o600 }
     );
   } catch {
     // Non-fatal
   }
+}
+
+function installAppPermissionPolicies() {
+  const defaultPolicy = createPermissionController({ context: 'default' });
+  const editorPolicy = createPermissionController({ context: 'editor' });
+  const browserPolicy = createPermissionController({
+    context: 'browser',
+    promptUser: async ({ origin, label }) => {
+      if (!showCustomDialogFn || !mainWindow || mainWindow.isDestroyed()) return false;
+      const picked = await showCustomDialogFn({
+        title: 'Website Permission Request',
+        message: `${origin} wants to access ${label}.`,
+        detail: 'CardForge blocks camera, microphone, location, notifications, and clipboard reads by default.',
+        buttons: [
+          { id: 'deny', label: 'Block', tone: 'secondary' },
+          { id: 'allow', label: 'Allow for this session', tone: 'primary' },
+        ],
+      });
+      return picked === 'allow';
+    },
+  });
+
+  defaultPolicy.installOnSession(session.defaultSession);
+  editorPolicy.installOnSession(session.fromPartition('persist:cardforge-editor'));
+  browserPolicy.installOnSession(session.fromPartition('persist:cardforge-browser'));
 }
 
 function getActiveBrowserTab() {
@@ -812,7 +849,10 @@ async function openCardInEditor(cardId) {
           if (snap?.abortedLoading || snap?.loadedCardId !== card.id) return;
           if (snap.thumbDataUrl) {
             if (isCloud) {
-              await cloudSync.updateCard(card.id, { thumbDataUrl: snap.thumbDataUrl }, { force: true });
+              const updated = await cloudSync.updateCard(card.id, { thumbDataUrl: snap.thumbDataUrl }, { force: true });
+              if (updated?.revision && editorSession.canCaptureAutoThumb(card.id, loadSeq)) {
+                editorSession.bindSavedCard(card.id, updated.revision);
+              }
             } else {
               store.updateCard(card.id, { thumbDataUrl: snap.thumbDataUrl });
               mainWindow?.webContents.send('library:changed');
@@ -1343,6 +1383,7 @@ function registerIpc(updates) {
       mainWindow.webContents.send('ui:showDialog', { requestId, ...spec });
     });
   }
+  showCustomDialogFn = showCustomDialog;
 
   ipcMain.handle('ui:dialogResponse', (_e, { requestId, value }) => {
     const resolve = pendingDialogs.get(requestId);
@@ -1454,12 +1495,13 @@ function registerIpc(updates) {
       });
     }
 
-    // Local Batch -> Shared Space (upload & publish live, then remove local copy only after verified)
+    // Local Batch -> Shared Space (upload & publish live, then remove ONLY unchanged uploaded cards)
     if (!srcIsCloud && dstIsCloud) {
       const localBatch = store.listBatches().find((b) => b.id === batchId);
       if (!localBatch) throw new Error('Batch not found.');
       const dstSpace = cloudSync.spaces.get(targetSpaceId);
       const localCards = store.listCards({ batchId }).map((meta) => store.getCard(meta.id)).filter(Boolean);
+      const uploadedSnapshots = localCards.map((c) => ({ id: c.id, updatedAt: c.updatedAt }));
       const published = await cloudSync.publishLocalBatchToSpace({
         localBatch,
         localCards,
@@ -1474,12 +1516,18 @@ function registerIpc(updates) {
           });
         },
       });
-      // Safe cleanup of local batch copy only AFTER cloud upload succeeded
-      const removedBatch = store.deleteBatch(batchId, { removeCards: true });
-      if (Array.isArray(removedBatch?.removedCardIds) && removedBatch.removedCardIds.length) {
-        pngCache?.remove(removedBatch.removedCardIds);
+      // Remove only the exact cards that were uploaded and haven't changed since; keep any newly added/edited cards
+      const cleanup = store.removeUploadedCards(uploadedSnapshots, { deleteEmptyBatchId: batchId });
+      if (cleanup.removedCardIds.length) {
+        pngCache?.remove(cleanup.removedCardIds);
       }
-      return { moved: true, kind: 'shared', ...published };
+      return {
+        moved: true,
+        kind: 'shared',
+        ...published,
+        keptLocalCount: cleanup.keptCardIds.length,
+        batchDeleted: cleanup.batchDeleted,
+      };
     }
 
     // Shared Batch -> Local Space (creates a safe local copy so teammates keep the shared batch intact)
@@ -1620,11 +1668,24 @@ function registerIpc(updates) {
     if (cloudSync?.hasBatch(batchId)) return cloudSync.reorderCards(batchId, orderedIds);
     return store.reorderCards(batchId, orderedIds);
   });
-  ipcMain.handle('cards:create', async (_e, spec) => {
-    if ((spec?.batchId && cloudSync?.hasBatch(spec.batchId)) || (spec?.spaceId && cloudSync?.hasSpace(spec.spaceId))) {
-      return cloudSync.createCard(spec);
+  function assertApprovedIpcArtPath(payload) {
+    if (!payload || typeof payload !== 'object') return payload;
+    if (payload.artPath !== undefined && payload.artPath !== null && payload.artPath !== '') {
+      const resolved = path.resolve(String(payload.artPath));
+      if (!approvedArtPaths.has(resolved)) {
+        throw new Error('Artwork file must be chosen through the desktop file picker.');
+      }
+      return { ...payload, artPath: resolved };
     }
-    return store.createCard(spec);
+    return payload;
+  }
+
+  ipcMain.handle('cards:create', async (_e, spec) => {
+    const safeSpec = assertApprovedIpcArtPath(spec);
+    if ((safeSpec?.batchId && cloudSync?.hasBatch(safeSpec.batchId)) || (safeSpec?.spaceId && cloudSync?.hasSpace(safeSpec.spaceId))) {
+      return cloudSync.createCard(safeSpec);
+    }
+    return store.createCard(safeSpec);
   });
   ipcMain.handle('cards:move', async (_e, ids, targetBatchId, sourceBatchId) => {
     const uniqueIds = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
@@ -1648,6 +1709,7 @@ function registerIpc(updates) {
       if (localIds.length) {
         const localCards = localIds.map((id) => store.getCard(id)).filter(Boolean);
         if (localCards.length) {
+          const uploadedSnapshots = localCards.map((c) => ({ id: c.id, updatedAt: c.updatedAt }));
           const uploaded = await cloudSync.uploadLocalCardsToBatch({
             localCards,
             targetBatchId,
@@ -1661,11 +1723,13 @@ function registerIpc(updates) {
               });
             },
           });
-          // Remove local copies ONLY after cloud upload succeeds
+          // Remove local copies ONLY after cloud upload succeeds and only if unchanged during upload
           const movedLocalIds = localCards.map((c) => c.id);
-          store.deleteCards(movedLocalIds);
-          pngCache?.remove(movedLocalIds);
-          if (editorSession.activeCardId && movedLocalIds.includes(editorSession.activeCardId)) {
+          const cleanup = store.removeUploadedCards(uploadedSnapshots);
+          if (cleanup.removedCardIds.length) {
+            pngCache?.remove(cleanup.removedCardIds);
+          }
+          if (editorSession.activeCardId && cleanup.removedCardIds.includes(editorSession.activeCardId)) {
             const oldId = editorSession.activeCardId;
             const idx = movedLocalIds.indexOf(oldId);
             const nextId = uploaded.cardIds?.[idx] || null;
@@ -1708,8 +1772,9 @@ function registerIpc(updates) {
     };
   });
   ipcMain.handle('cards:update', async (_e, id, patch) => {
-    if (cloudSync?.hasCard(id)) return cloudSync.updateCard(id, patch);
-    return store.updateCard(id, patch);
+    const safePatch = assertApprovedIpcArtPath(patch);
+    if (cloudSync?.hasCard(id)) return cloudSync.updateCard(id, safePatch);
+    return store.updateCard(id, safePatch);
   });
   ipcMain.handle('cards:setPrintType', async (_e, id, value) => {
     if (cloudSync?.hasCard(id)) return cloudSync.setPrintType(id, value);
@@ -2130,7 +2195,9 @@ function registerIpc(updates) {
       filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
     });
     if (res.canceled || !res.filePaths[0]) return null;
-    return res.filePaths[0];
+    const pickedPath = path.resolve(res.filePaths[0]);
+    approvedArtPaths.add(pickedPath);
+    return pickedPath;
   });
 
   ipcMain.handle('dialog:importCardConjurer', async (_e, batchId) => {
@@ -2537,9 +2604,7 @@ app.setAppUserModelId('com.cardforgestudio.app');
 
 app.whenReady().then(async () => {
   const libraryDir = resolveLibraryDir();
-  const seedDir = app.isPackaged
-    ? path.join(process.resourcesPath, 'seed-library')
-    : null;
+  const seedDir = resolveSeedDir();
 
   store = new LibraryStore(libraryDir, seedDir);
   pngCache = new CardPngCache(path.join(libraryDir, 'png-cache'));
@@ -2592,8 +2657,10 @@ app.whenReady().then(async () => {
   });
   apiServer = started.server;
   apiPort = started.port;
+  apiToken = started.apiToken;
 
-  writePointerFile(libraryDir, apiPort);
+  writePointerFile(libraryDir, apiPort, apiToken);
+  installAppPermissionPolicies();
   const updater = app.isPackaged && process.platform === 'win32' ? require('electron-updater').autoUpdater : null;
   const portable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR);
   // A portable-only electron-builder run omits app-update.yml.

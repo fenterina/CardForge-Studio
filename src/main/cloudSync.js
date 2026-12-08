@@ -8,6 +8,11 @@ const { printFolder } = require('./printTypes');
 const { buildCardData, inferStyleFromVersion } = require('./cardBuilder');
 const { syncNicknameLayout } = require('./nicknameLayout');
 const { alignFrameLayout } = require('./frameLayout');
+const {
+  parseValidatedImageDataUrl,
+  readValidatedImageFile,
+  resolveContainedPath,
+} = require('./imageValidation');
 
 const MIME_BY_EXT = {
   '.png': 'image/png',
@@ -43,12 +48,49 @@ function makeCloudArtKey(spaceId, titleHint, ext = '.png') {
 function normalizeR2Url(url) {
   const s = String(url || '').trim().replace(/\/+$/, '');
   if (!s) return '';
-  if (!/^https?:\/\//i.test(s)) throw new Error('Cloudflare R2 Worker URL must start with https://');
+  if (!/^https:\/\//i.test(s)) throw new Error('Cloudflare R2 Worker URL must start with https://');
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    throw new Error('Cloudflare R2 Worker URL must be a valid https:// URL.');
+  }
+  if (parsed.protocol !== 'https:' || !parsed.hostname) {
+    throw new Error('Cloudflare R2 Worker URL must start with https://');
+  }
   return s;
 }
 
-function dataUrlToBuffer(dataUrl) {
-  const match = /^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/.exec(dataUrl || '');
+function parseCloudMediaKey(objectKey) {
+  const clean = String(objectKey || '').replace(/^\/+/, '');
+  const match = /^spaces\/([A-Za-z0-9_-]+)\/(art|thumbs)\/([A-Za-z0-9._-]+)$/.exec(clean);
+  if (!match || clean.includes('..') || clean.includes('\\') || clean.includes('\0')) {
+    const err = new Error('Invalid media key');
+    err.code = 'INVALID_MEDIA_KEY';
+    throw err;
+  }
+  return {
+    key: clean,
+    spaceId: match[1],
+    folder: match[2],
+    fileName: match[3],
+  };
+}
+
+function sanitizeCacheUserSegment(userId) {
+  const clean = String(userId || '').replace(/[^A-Za-z0-9_-]/g, '');
+  return clean || '_unscoped';
+}
+
+function dataUrlToBuffer(dataUrl, { validateMagic = true } = {}) {
+  if (validateMagic) {
+    try {
+      return parseValidatedImageDataUrl(dataUrl);
+    } catch {
+      return null;
+    }
+  }
+  const match = /^data:image\/(png|jpeg|jpg|webp|gif);base64,(.+)$/i.exec(dataUrl || '');
   if (!match) return null;
   const sub = match[1].toLowerCase();
   const ext = sub === 'jpeg' ? '.jpg' : `.${sub}`;
@@ -132,8 +174,11 @@ class CloudSyncService {
 
     this.sessionFile = path.join(rootDir, 'cloud-session.dat');
     this.cacheDir = path.join(rootDir, 'cloud-cache');
-    this.snapshotFile = path.join(this.cacheDir, 'spaces-snapshot.json');
+    this.snapshotFile = path.join(rootDir, 'cloud-snapshot.json');
+    this.legacySnapshotFile = path.join(this.cacheDir, 'spaces-snapshot.json');
     fs.mkdirSync(this.cacheDir, { recursive: true });
+    // Remove legacy snapshot stored inside media cache dir so invite codes can never live in cloud-cache
+    try { fs.rmSync(this.legacySnapshotFile, { force: true }); } catch {}
 
     this.supabase = createClient(CLOUD_CONFIG.supabaseUrl, CLOUD_CONFIG.supabasePublishableKey, {
       auth: {
@@ -277,17 +322,30 @@ class CloudSyncService {
           cachedCardCount: batchCardCounts[b.id] || 0,
         })),
       };
-      fs.mkdirSync(this.cacheDir, { recursive: true });
+      const jsonText = JSON.stringify(payload, null, 2);
       const tmp = `${this.snapshotFile}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+      if (this.safeStorage?.isEncryptionAvailable?.()) {
+        const encrypted = this.safeStorage.encryptString(jsonText);
+        fs.writeFileSync(tmp, Buffer.concat([Buffer.from('ENC1', 'ascii'), encrypted]));
+      } else {
+        fs.writeFileSync(tmp, jsonText, { encoding: 'utf8', mode: 0o600 });
+      }
       fs.renameSync(tmp, this.snapshotFile);
+      try { fs.rmSync(this.legacySnapshotFile, { force: true }); } catch {}
     } catch {}
   }
 
   loadCachedSnapshot() {
     if (!fs.existsSync(this.sessionFile) || !fs.existsSync(this.snapshotFile)) return false;
     try {
-      const raw = JSON.parse(fs.readFileSync(this.snapshotFile, 'utf8'));
+      const rawBuf = fs.readFileSync(this.snapshotFile);
+      let text;
+      if (rawBuf.subarray(0, 4).toString('ascii') === 'ENC1' && this.safeStorage?.isEncryptionAvailable?.()) {
+        text = this.safeStorage.decryptString(rawBuf.subarray(4));
+      } else {
+        text = rawBuf.toString('utf8');
+      }
+      const raw = JSON.parse(text);
       if (!raw || !Array.isArray(raw.spaces) || !Array.isArray(raw.batches)) return false;
       this.cachedUser = raw.user || null;
       this.spaces.clear();
@@ -319,6 +377,21 @@ class CloudSyncService {
     try {
       fs.rmSync(this.snapshotFile, { force: true });
     } catch {}
+    try {
+      fs.rmSync(this.legacySnapshotFile, { force: true });
+    } catch {}
+  }
+
+  clearUserMediaCache(userId = null) {
+    try {
+      if (userId) {
+        const userDir = this.userCacheDir(userId);
+        fs.rmSync(userDir, { recursive: true, force: true });
+      }
+      // Also wipe any legacy unscoped cache directories from older app versions
+      fs.rmSync(path.join(this.cacheDir, 'spaces'), { recursive: true, force: true });
+      fs.rmSync(this.legacySnapshotFile, { force: true });
+    } catch {}
   }
 
   async init() {
@@ -333,13 +406,17 @@ class CloudSyncService {
         const { data, error } = await this.supabase.auth.setSession(persisted);
         if (error || !data?.session) {
           if (isAuthRejectionError(error)) {
+            const prevUserId = this.user?.id || this.cachedUser?.id || null;
             this.clearPersistedSession();
             this.clearCachedSnapshot();
+            this.clearUserMediaCache(prevUserId);
             this.spaces.clear();
             this.batches.clear();
             this.cards.clear();
+            this.inflightDownloads.clear();
             this.offline = false;
             this.stopAutoSync();
+            try { this.onCloudSnapshotSynced([]); } catch {}
             this.onAuthChanged(this.getAuthState());
             this.emitLibraryChanged();
           } else {
@@ -599,6 +676,7 @@ class CloudSyncService {
   }
 
   async signOut() {
+    const prevUserId = this.user?.id || this.cachedUser?.id || null;
     this.stopAutoSync();
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
@@ -617,8 +695,11 @@ class CloudSyncService {
     this.batches.clear();
     this.cards.clear();
     this.presenceBySpace.clear();
+    this.inflightDownloads.clear();
     this.clearPersistedSession();
     this.clearCachedSnapshot();
+    this.clearUserMediaCache(prevUserId);
+    try { this.onCloudSnapshotSynced([]); } catch {}
     this.onAuthChanged(this.getAuthState());
     this.emitLibraryChanged();
     return { auth: this.getAuthState() };
@@ -765,25 +846,54 @@ class CloudSyncService {
     this.teardownSubscriptions().catch(() => {});
   }
 
+  async fetchAllRows(buildQuery, pageSize = 1000) {
+    const rows = [];
+    let from = 0;
+    while (true) {
+      const query = buildQuery();
+      if (!query || typeof query.range !== 'function') {
+        const res = await query;
+        if (res?.error) throw new Error(res.error.message);
+        return Array.isArray(res?.data) ? res.data : [];
+      }
+      const to = from + pageSize - 1;
+      const { data, error } = await query.range(from, to);
+      if (error) throw new Error(error.message);
+      const page = Array.isArray(data) ? data : [];
+      rows.push(...page);
+      if (page.length < pageSize) break;
+      from += pageSize;
+    }
+    return rows;
+  }
+
   async refreshAll() {
     if (!this.user) return { changed: false };
     const beforeSig = this.computeSnapshotSignature();
-    const [membersRes, spacesRes, batchesRes, cardsRes] = await Promise.all([
-      this.supabase.from('space_members').select('space_id, role').eq('user_id', this.user.id),
-      this.supabase.from('spaces').select('*').order('created_at', { ascending: true }),
-      this.supabase.from('batches').select('*').order('updated_at', { ascending: false }),
-      this.supabase.from('cards').select('*').order('updated_at', { ascending: false }),
+    const withOrder = (q, col, opts) => (q && typeof q.order === 'function' ? q.order(col, opts) : q);
+    const [membersData, spacesData, batchesData, cardsData] = await Promise.all([
+      this.fetchAllRows(() => {
+        const q = this.supabase.from('space_members').select('space_id, role').eq('user_id', this.user.id);
+        return withOrder(q, 'space_id', { ascending: true });
+      }),
+      this.fetchAllRows(() => {
+        const q = this.supabase.from('spaces').select('*').order('created_at', { ascending: true });
+        return withOrder(q, 'id', { ascending: true });
+      }),
+      this.fetchAllRows(() => {
+        const q = this.supabase.from('batches').select('*').order('updated_at', { ascending: false });
+        return withOrder(q, 'id', { ascending: true });
+      }),
+      this.fetchAllRows(() => {
+        const q = this.supabase.from('cards').select('*').order('updated_at', { ascending: false });
+        return withOrder(q, 'id', { ascending: true });
+      }),
     ]);
 
-    if (membersRes.error) throw new Error(membersRes.error.message);
-    if (spacesRes.error) throw new Error(spacesRes.error.message);
-    if (batchesRes.error) throw new Error(batchesRes.error.message);
-    if (cardsRes.error) throw new Error(cardsRes.error.message);
-
-    const roleBySpace = new Map((membersRes.data || []).map((m) => [m.space_id, m.role]));
+    const roleBySpace = new Map((membersData || []).map((m) => [m.space_id, m.role]));
 
     this.spaces.clear();
-    for (const s of spacesRes.data || []) {
+    for (const s of spacesData || []) {
       this.spaces.set(s.id, {
         id: s.id,
         kind: 'cloud',
@@ -799,7 +909,7 @@ class CloudSyncService {
     }
 
     this.batches.clear();
-    for (const b of batchesRes.data || []) {
+    for (const b of batchesData || []) {
       if (!this.spaces.has(b.space_id)) continue;
       this.batches.set(b.id, {
         id: b.id,
@@ -816,7 +926,7 @@ class CloudSyncService {
 
     const prevCards = [...this.cards.values()];
     this.cards.clear();
-    for (const row of cardsRes.data || []) {
+    for (const row of cardsData || []) {
       if (!this.batches.has(row.batch_id)) continue;
       this.cards.set(row.id, mapCardRow(row));
     }
@@ -1109,14 +1219,17 @@ class CloudSyncService {
 
   // ---- Local Cloud Media Cache + Pluggable R2 / Supabase Storage ----
 
-  cacheFilePath(objectKey) {
-    const clean = String(objectKey || '').replace(/^\/+/, '');
-    if (!clean || clean.includes('..')) throw new Error('Invalid media key');
-    return path.join(this.cacheDir, ...clean.split('/'));
+  userCacheDir(userId = this.user?.id) {
+    return resolveContainedPath(this.cacheDir, 'users', sanitizeCacheUserSegment(userId));
   }
 
-  writeCacheFile(objectKey, buffer) {
-    const abs = this.cacheFilePath(objectKey);
+  cacheFilePath(objectKey, userId = this.user?.id) {
+    const parsed = parseCloudMediaKey(objectKey);
+    return resolveContainedPath(this.userCacheDir(userId), 'spaces', parsed.spaceId, parsed.folder, parsed.fileName);
+  }
+
+  writeCacheFile(objectKey, buffer, userId = this.user?.id) {
+    const abs = this.cacheFilePath(objectKey, userId);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     const tmp = `${abs}.${crypto.randomBytes(3).toString('hex')}.tmp`;
     fs.writeFileSync(tmp, buffer);
@@ -1158,11 +1271,25 @@ class CloudSyncService {
   }
 
   async ensureMediaCached(objectKey) {
-    const abs = this.cacheFilePath(objectKey);
+    const parsed = parseCloudMediaKey(objectKey);
+    if (!this.user?.id) {
+      const err = new Error('Sign in required to access Shared Space media.');
+      err.code = 'AUTH_REQUIRED';
+      throw err;
+    }
+    if (!this.spaces.has(parsed.spaceId)) {
+      const err = new Error('You do not have access to this Shared Space.');
+      err.code = 'ACCESS_DENIED';
+      throw err;
+    }
+
+    const activeUserId = this.user.id;
+    const abs = this.cacheFilePath(parsed.key, activeUserId);
     if (fs.existsSync(abs)) return abs;
 
-    if (this.inflightDownloads.has(objectKey)) {
-      return this.inflightDownloads.get(objectKey);
+    const inflightKey = `${activeUserId}:${parsed.key}`;
+    if (this.inflightDownloads.has(inflightKey)) {
+      return this.inflightDownloads.get(inflightKey);
     }
 
     const promise = (async () => {
@@ -1170,7 +1297,7 @@ class CloudSyncService {
       const r2Url = this.getR2WorkerUrl();
       if (r2Url) {
         const token = await this.getAccessToken();
-        const res = await fetch(`${r2Url}/media/${objectKey}`, {
+        const res = await fetch(`${r2Url}/media/${parsed.key}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!res.ok) throw new Error(`Cloudflare R2 download failed (${res.status})`);
@@ -1178,18 +1305,23 @@ class CloudSyncService {
       } else {
         const { data, error } = await this.supabase.storage
           .from(CLOUD_CONFIG.storageBucket)
-          .download(objectKey);
+          .download(parsed.key);
         if (error || !data) throw new Error(error?.message || 'Media not found');
         buffer = Buffer.from(await data.arrayBuffer());
       }
-      return this.writeCacheFile(objectKey, buffer);
+      if (this.user?.id !== activeUserId || !this.spaces.has(parsed.spaceId)) {
+        const err = new Error('Session changed while downloading media.');
+        err.code = 'AUTH_REQUIRED';
+        throw err;
+      }
+      return this.writeCacheFile(parsed.key, buffer, activeUserId);
     })();
 
-    this.inflightDownloads.set(objectKey, promise);
+    this.inflightDownloads.set(inflightKey, promise);
     try {
       return await promise;
     } finally {
-      this.inflightDownloads.delete(objectKey);
+      this.inflightDownloads.delete(inflightKey);
     }
   }
 
@@ -1477,10 +1609,13 @@ class CloudSyncService {
       }
     }
     try {
-      const { data: rows } = await this.supabase
-        .from('cards')
-        .select('id, art_key, thumb_key')
-        .eq('space_id', spaceId);
+      const rows = await this.fetchAllRows(() => {
+        const q = this.supabase
+          .from('cards')
+          .select('id, art_key, thumb_key')
+          .eq('space_id', spaceId);
+        return q && typeof q.order === 'function' ? q.order('id', { ascending: true }) : q;
+      });
       for (const r of rows || []) {
         if (r.id) removedCardIds.add(r.id);
         if (r.art_key) candidateKeys.add(r.art_key);
@@ -1727,10 +1862,13 @@ class CloudSyncService {
       }
     }
     try {
-      const { data: rows } = await this.supabase
-        .from('cards')
-        .select('id, art_key, thumb_key')
-        .eq('batch_id', batchId);
+      const rows = await this.fetchAllRows(() => {
+        const q = this.supabase
+          .from('cards')
+          .select('id, art_key, thumb_key')
+          .eq('batch_id', batchId);
+        return q && typeof q.order === 'function' ? q.order('id', { ascending: true }) : q;
+      });
       for (const r of rows || []) {
         if (r.id) removedCardIds.add(r.id);
         if (r.art_key) candidateKeys.add(r.art_key);
@@ -1803,7 +1941,8 @@ class CloudSyncService {
         updates.thumb_key = newKey;
       }
       if (Object.keys(updates).length) {
-        await this.supabase.from('cards').update(updates).eq('id', card.id);
+        const { error: cardUpdateErr } = await this.supabase.from('cards').update(updates).eq('id', card.id);
+        if (cardUpdateErr) throw new Error(cardUpdateErr.message);
       }
       completed += 1;
       onProgress(completed, total, 'Moving cards…');
@@ -1981,8 +2120,8 @@ class CloudSyncService {
             }
           }
 
-          const thumbAbs = item.thumbFile ? path.join(this.store.thumbsDir, item.thumbFile) : this.store.thumbFilePath(item.id);
-          if (item.hasThumb && fs.existsSync(thumbAbs)) {
+          const thumbAbs = (item.thumbFile && this.store.safeThumbPath(item.thumbFile)) || this.store.thumbFilePath(item.id);
+          if (item.hasThumb && thumbAbs && fs.existsSync(thumbAbs)) {
             const rawThumb = fs.readFileSync(thumbAbs);
             const compressed = compressThumbBuffer(rawThumb, 'image/png', this.nativeImage);
             thumbKey = `spaces/${targetSpaceId}/thumbs/${cloudCardId}${compressed.ext}`;
@@ -2157,15 +2296,14 @@ class CloudSyncService {
     let artKey = null;
 
     if (spec.artPath && fs.existsSync(spec.artPath)) {
-      const ext = path.extname(spec.artPath).toLowerCase() || '.png';
+      const { buffer, ext, contentType } = readValidatedImageFile(spec.artPath);
       artKey = makeCloudArtKey(spaceId, spec.title || 'art', ext);
-      await this.uploadMedia(artKey, fs.readFileSync(spec.artPath), MIME_BY_EXT[ext] || 'image/png');
+      await this.uploadMedia(artKey, buffer, contentType);
     } else if (spec.artDataUrl) {
       const decoded = dataUrlToBuffer(spec.artDataUrl);
-      if (decoded) {
-        artKey = makeCloudArtKey(spaceId, spec.title || 'art', decoded.ext);
-        await this.uploadMedia(artKey, decoded.buffer, decoded.contentType);
-      }
+      if (!decoded) throw new Error('Artwork must be a valid PNG, JPEG, WebP, or GIF image.');
+      artKey = makeCloudArtKey(spaceId, spec.title || 'art', decoded.ext);
+      await this.uploadMedia(artKey, decoded.buffer, decoded.contentType);
     }
 
     let cardData;
@@ -2251,26 +2389,40 @@ class CloudSyncService {
     if (!existing) throw new Error(`Shared card not found: ${cardId}`);
     if (!this.canEditSpace(existing.spaceId)) throw new Error('You have view-only access in this space.');
 
-    // Optimistic revision conflict check so teammates don't accidentally overwrite each other
-    if (expectedRevision !== null && !force) {
-      const { data: latest } = await this.supabase
-        .from('cards')
-        .select('revision, updated_by')
-        .eq('id', cardId)
-        .single();
-      if (latest && Number(latest.revision) > Number(expectedRevision) && latest.updated_by !== this.user.id) {
-        const err = new Error('A teammate saved a newer version of this card while you were editing.');
-        err.code = 'CARD_CONFLICT';
-        throw err;
+    const hasExpectedRevision = expectedRevision !== null && expectedRevision !== undefined && Number.isFinite(Number(expectedRevision));
+    const expectedRevNum = hasExpectedRevision ? Number(expectedRevision) : null;
+    let baseRevision = existing.revision || 1;
+
+    // Fast-fail conflict check before uploading large media, plus latest revision lookup when force-overwriting
+    if ((hasExpectedRevision && !force) || force) {
+      try {
+        const latestRes = await this.supabase
+          .from('cards')
+          .select('revision, updated_by')
+          .eq('id', cardId)
+          .single();
+        const latest = latestRes?.data;
+        if (latest && Number.isFinite(Number(latest.revision))) {
+          baseRevision = Math.max(baseRevision, Number(latest.revision));
+          if (hasExpectedRevision && !force && Number(latest.revision) !== expectedRevNum) {
+            const err = new Error('A teammate saved a newer version of this card while you were editing.');
+            err.code = 'CARD_CONFLICT';
+            throw err;
+          }
+        }
+      } catch (err) {
+        if (err?.code === 'CARD_CONFLICT') throw err;
+        // Ignore mock/network errors on the pre-check; the atomic UPDATE below is authoritative.
       }
     }
 
     const now = new Date().toISOString();
     const spaceId = existing.spaceId;
+    const nextRevision = hasExpectedRevision && !force ? expectedRevNum + 1 : baseRevision + 1;
     const dbPatch = {
       updated_at: now,
       updated_by: this.user.id,
-      revision: (existing.revision || 1) + 1,
+      revision: nextRevision,
     };
 
     if (patch.printType !== undefined) {
@@ -2278,83 +2430,117 @@ class CloudSyncService {
       dbPatch.print_type = patch.printType || null;
     }
 
+    const uploadedKeys = [];
     let nextArtKey = existing.artKey;
-    if (patch.artPath && fs.existsSync(patch.artPath)) {
-      const ext = path.extname(patch.artPath).toLowerCase() || '.png';
-      nextArtKey = makeCloudArtKey(spaceId, patch.title || existing.title, ext);
-      await this.uploadMedia(nextArtKey, fs.readFileSync(patch.artPath), MIME_BY_EXT[ext] || 'image/png');
-      dbPatch.art_key = nextArtKey;
-    }
+    try {
+      if (patch.artPath && fs.existsSync(patch.artPath)) {
+        const { buffer, ext, contentType } = readValidatedImageFile(patch.artPath);
+        nextArtKey = makeCloudArtKey(spaceId, patch.title || existing.title, ext);
+        await this.uploadMedia(nextArtKey, buffer, contentType);
+        uploadedKeys.push(nextArtKey);
+        dbPatch.art_key = nextArtKey;
+      }
 
-    if (patch.cardData && typeof patch.cardData === 'object') {
-      const dataCopy = JSON.parse(JSON.stringify(patch.cardData));
-      syncNicknameLayout(dataCopy.text);
-      if (typeof dataCopy.artSource === 'string' && dataCopy.artSource.startsWith('data:image/')) {
-        const decoded = dataUrlToBuffer(dataCopy.artSource);
-        if (decoded) {
-          nextArtKey = makeCloudArtKey(spaceId, patch.title || existing.title, decoded.ext);
-          await this.uploadMedia(nextArtKey, decoded.buffer, decoded.contentType);
-          dbPatch.art_key = nextArtKey;
-          dataCopy.artSource = `cloud-art://${nextArtKey}`;
+      if (patch.cardData && typeof patch.cardData === 'object') {
+        const dataCopy = JSON.parse(JSON.stringify(patch.cardData));
+        syncNicknameLayout(dataCopy.text);
+        if (typeof dataCopy.artSource === 'string' && dataCopy.artSource.startsWith('data:image/')) {
+          const decoded = dataUrlToBuffer(dataCopy.artSource);
+          if (decoded) {
+            nextArtKey = makeCloudArtKey(spaceId, patch.title || existing.title, decoded.ext);
+            await this.uploadMedia(nextArtKey, decoded.buffer, decoded.contentType);
+            uploadedKeys.push(nextArtKey);
+            dbPatch.art_key = nextArtKey;
+            dataCopy.artSource = `cloud-art://${nextArtKey}`;
+          }
+        } else if (typeof dataCopy.artSource === 'string' && dataCopy.artSource.includes('/cloud-media/')) {
+          const keyPart = decodeURIComponent(dataCopy.artSource.split('/cloud-media/')[1].split('?')[0]);
+          const parsedKey = parseCloudMediaKey(keyPart);
+          nextArtKey = parsedKey.key;
+          dbPatch.art_key = parsedKey.key;
+          dataCopy.artSource = `cloud-art://${parsedKey.key}`;
         }
-      } else if (typeof dataCopy.artSource === 'string' && dataCopy.artSource.includes('/cloud-media/')) {
-        const keyPart = decodeURIComponent(dataCopy.artSource.split('/cloud-media/')[1].split('?')[0]);
-        nextArtKey = keyPart;
-        dbPatch.art_key = keyPart;
-        dataCopy.artSource = `cloud-art://${keyPart}`;
+        dbPatch.card_data = dataCopy;
+        if (!patch.title && dataCopy.text?.title?.text) {
+          dbPatch.title = dataCopy.text.title.text.trim() || existing.title;
+        }
+        if (dataCopy.text?.type?.text !== undefined) dbPatch.card_type = dataCopy.text.type.text;
+        if (dataCopy.text?.mana?.text !== undefined) dbPatch.mana = dataCopy.text.mana.text;
+        if (dataCopy.text?.pt?.text !== undefined) dbPatch.pt = dataCopy.text.pt.text;
+        if (dataCopy.version) dbPatch.style = inferStyleFromVersion(dataCopy.version);
       }
-      dbPatch.card_data = dataCopy;
-      if (!patch.title && dataCopy.text?.title?.text) {
-        dbPatch.title = dataCopy.text.title.text.trim() || existing.title;
+
+      if (patch.thumbDataUrl) {
+        const decoded = dataUrlToBuffer(patch.thumbDataUrl, { validateMagic: false });
+        if (decoded) {
+          const compressed = compressThumbBuffer(decoded.buffer, decoded.contentType, this.nativeImage);
+          const thumbKey = `spaces/${spaceId}/thumbs/${cardId}-${crypto.randomBytes(2).toString('hex')}${compressed.ext}`;
+          await this.uploadMedia(thumbKey, compressed.buffer, compressed.contentType);
+          uploadedKeys.push(thumbKey);
+          dbPatch.thumb_key = thumbKey;
+        }
       }
-      if (dataCopy.text?.type?.text !== undefined) dbPatch.card_type = dataCopy.text.type.text;
-      if (dataCopy.text?.mana?.text !== undefined) dbPatch.mana = dataCopy.text.mana.text;
-      if (dataCopy.text?.pt?.text !== undefined) dbPatch.pt = dataCopy.text.pt.text;
-      if (dataCopy.version) dbPatch.style = inferStyleFromVersion(dataCopy.version);
-    }
 
-    if (patch.thumbDataUrl) {
-      const decoded = dataUrlToBuffer(patch.thumbDataUrl);
-      if (decoded) {
-        const compressed = compressThumbBuffer(decoded.buffer, decoded.contentType, this.nativeImage);
-        const thumbKey = `spaces/${spaceId}/thumbs/${cardId}-${crypto.randomBytes(2).toString('hex')}${compressed.ext}`;
-        await this.uploadMedia(thumbKey, compressed.buffer, compressed.contentType);
-        dbPatch.thumb_key = thumbKey;
+      if (patch.title !== undefined) dbPatch.title = patch.title;
+      if (patch.batchId !== undefined) dbPatch.batch_id = patch.batchId;
+      if (patch.status !== undefined) dbPatch.status = patch.status;
+      if (patch.customer !== undefined) dbPatch.customer = patch.customer;
+      if (patch.notes !== undefined) dbPatch.notes = patch.notes;
+      if (patch.style !== undefined) dbPatch.style = patch.style;
+      if (patch.libraryTitle !== undefined) {
+        const name = String(patch.libraryTitle || '').trim();
+        const baseTitle = getDisplayTitle({ title: dbPatch.title || existing.title });
+        dbPatch.library_title = name && name !== baseTitle ? name : null;
       }
-    }
 
-    if (patch.title !== undefined) dbPatch.title = patch.title;
-    if (patch.batchId !== undefined) dbPatch.batch_id = patch.batchId;
-    if (patch.status !== undefined) dbPatch.status = patch.status;
-    if (patch.customer !== undefined) dbPatch.customer = patch.customer;
-    if (patch.notes !== undefined) dbPatch.notes = patch.notes;
-    if (patch.style !== undefined) dbPatch.style = patch.style;
-    if (patch.libraryTitle !== undefined) {
-      const name = String(patch.libraryTitle || '').trim();
-      const baseTitle = getDisplayTitle({ title: dbPatch.title || existing.title });
-      dbPatch.library_title = name && name !== baseTitle ? name : null;
-    }
+      let updateChain = this.supabase
+        .from('cards')
+        .update(dbPatch)
+        .eq('id', cardId);
 
-    const { data, error } = await this.supabase
-      .from('cards')
-      .update(dbPatch)
-      .eq('id', cardId)
-      .select('*')
-      .single();
-    if (error) throw new Error(error.message);
+      // Atomic database-level Compare-And-Swap on revision when expectedRevision is supplied
+      if (hasExpectedRevision && !force) {
+        updateChain = updateChain.eq('revision', expectedRevNum);
+      }
 
-    const prevArtKey = existing.artKey;
-    const prevThumbKey = existing.thumbKey;
-    const mapped = mapCardRow(data);
-    this.cards.set(cardId, mapped);
-    const replacedKeys = [];
-    if (prevArtKey && prevArtKey !== mapped.artKey) replacedKeys.push(prevArtKey);
-    if (prevThumbKey && prevThumbKey !== mapped.thumbKey) replacedKeys.push(prevThumbKey);
-    if (replacedKeys.length) {
-      await this.cleanupUnreferencedMedia(replacedKeys);
+      const selected = updateChain.select('*');
+      const { data, error } = (hasExpectedRevision && !force && typeof selected.maybeSingle === 'function')
+        ? await selected.maybeSingle()
+        : await selected.single();
+
+      if (hasExpectedRevision && !force && ((!error && !data) || error?.code === 'PGRST116')) {
+        if (uploadedKeys.length) {
+          await this.deleteRemoteMediaBatch(uploadedKeys).catch(() => {});
+        }
+        const err = new Error('A teammate saved a newer version of this card while you were editing.');
+        err.code = 'CARD_CONFLICT';
+        throw err;
+      }
+      if (error) {
+        if (uploadedKeys.length) {
+          await this.deleteRemoteMediaBatch(uploadedKeys).catch(() => {});
+        }
+        throw new Error(error.message);
+      }
+
+      const prevArtKey = existing.artKey;
+      const prevThumbKey = existing.thumbKey;
+      const mapped = mapCardRow(data);
+      this.cards.set(cardId, mapped);
+      const replacedKeys = [];
+      if (prevArtKey && prevArtKey !== mapped.artKey) replacedKeys.push(prevArtKey);
+      if (prevThumbKey && prevThumbKey !== mapped.thumbKey) replacedKeys.push(prevThumbKey);
+      if (replacedKeys.length) {
+        await this.cleanupUnreferencedMedia(replacedKeys);
+      }
+      this.emitLibraryChanged();
+      return mapped;
+    } catch (err) {
+      if (err?.code !== 'CARD_CONFLICT' && uploadedKeys.length) {
+        await this.deleteRemoteMediaBatch(uploadedKeys).catch(() => {});
+      }
+      throw err;
     }
-    this.emitLibraryChanged();
-    return mapped;
   }
 
   async setPrintType(cardId, printType) {
@@ -2438,65 +2624,76 @@ class CloudSyncService {
     if (crossSpace.length) {
       const insertedRows = [];
       const removableSourceIds = [];
-      for (const src of crossSpace) {
-        const newId = uid('ccard');
-        let nextArtKey = null;
-        let nextThumbKey = null;
-        const cardData = src.cardData ? JSON.parse(JSON.stringify(src.cardData)) : {};
+      const uploadedDestKeys = [];
 
-        if (src.artKey) {
-          try {
+      try {
+        for (const src of crossSpace) {
+          const newId = uid('ccard');
+          let nextArtKey = null;
+          let nextThumbKey = null;
+          const cardData = src.cardData ? JSON.parse(JSON.stringify(src.cardData)) : {};
+
+          // Never swallow artwork download/upload failures: keep original intact if media transfer fails.
+          if (src.artKey) {
             const artAbs = await this.ensureMediaCached(src.artKey);
             const ext = path.extname(artAbs).toLowerCase() || '.png';
             nextArtKey = makeCloudArtKey(target.spaceId, src.displayTitle || src.title, ext);
             await this.uploadMedia(nextArtKey, fs.readFileSync(artAbs), MIME_BY_EXT[ext] || 'image/png');
+            uploadedDestKeys.push(nextArtKey);
             cardData.artSource = `cloud-art://${nextArtKey}`;
-          } catch {}
-        }
-        if (src.thumbKey) {
-          try {
+          }
+          if (src.thumbKey) {
             const thumbAbs = await this.ensureMediaCached(src.thumbKey);
             const ext = path.extname(thumbAbs).toLowerCase() || '.webp';
             nextThumbKey = `spaces/${target.spaceId}/thumbs/${newId}${ext}`;
             await this.uploadMedia(nextThumbKey, fs.readFileSync(thumbAbs), MIME_BY_EXT[ext] || 'image/webp');
-          } catch {}
+            uploadedDestKeys.push(nextThumbKey);
+          }
+
+          insertedRows.push({
+            id: newId,
+            space_id: target.spaceId,
+            batch_id: targetBatchId,
+            print_type: printFolder(src.printType) ? src.printType : null,
+            title: src.title || 'Untitled Card',
+            library_title: src.libraryTitle || null,
+            card_type: src.type || '',
+            mana: src.mana || '',
+            pt: src.pt || '',
+            style: src.style || 'borderless',
+            colors: Array.isArray(src.colors) && src.colors.length ? src.colors : ['M'],
+            status: src.status || 'draft',
+            customer: src.customer || '',
+            notes: src.notes || '',
+            art_key: nextArtKey,
+            thumb_key: nextThumbKey,
+            card_data: cardData,
+            revision: 1,
+            updated_by: this.user.id,
+            created_at: src.createdAt || now,
+            updated_at: src.updatedAt || src.createdAt || now,
+          });
+          if (this.canEditSpace(src.spaceId)) removableSourceIds.push(src.id);
         }
 
-        insertedRows.push({
-          id: newId,
-          space_id: target.spaceId,
-          batch_id: targetBatchId,
-          print_type: printFolder(src.printType) ? src.printType : null,
-          title: src.title || 'Untitled Card',
-          library_title: src.libraryTitle || null,
-          card_type: src.type || '',
-          mana: src.mana || '',
-          pt: src.pt || '',
-          style: src.style || 'borderless',
-          colors: Array.isArray(src.colors) && src.colors.length ? src.colors : ['M'],
-          status: src.status || 'draft',
-          customer: src.customer || '',
-          notes: src.notes || '',
-          art_key: nextArtKey,
-          thumb_key: nextThumbKey,
-          card_data: cardData,
-          revision: 1,
-          updated_by: this.user.id,
-          created_at: src.createdAt || now,
-          updated_at: src.updatedAt || src.createdAt || now,
-        });
-        if (this.canEditSpace(src.spaceId)) removableSourceIds.push(src.id);
+        const { error: insErr } = await this.supabase.from('cards').insert(insertedRows);
+        if (insErr) throw new Error(insErr.message);
+      } catch (err) {
+        // Roll back any destination media uploaded before failure; original source cards remain untouched.
+        if (uploadedDestKeys.length) {
+          await this.deleteRemoteMediaBatch(uploadedDestKeys).catch(() => {});
+        }
+        throw new Error(`Could not move card(s) to "${target.name}" without losing artwork: ${err.message || err}`);
       }
 
-      const { error: insErr } = await this.supabase.from('cards').insert(insertedRows);
-      if (insErr) throw new Error(insErr.message);
       for (const row of insertedRows) {
         this.cards.set(row.id, mapCardRow(row));
       }
       if (removableSourceIds.length) {
         const removedSources = removableSourceIds.map((oldId) => this.cards.get(oldId)).filter(Boolean);
         const oldKeys = removedSources.flatMap((c) => [c.artKey, c.thumbKey]).filter(Boolean);
-        await this.supabase.from('cards').delete().in('id', removableSourceIds);
+        const { error: delErr } = await this.supabase.from('cards').delete().in('id', removableSourceIds);
+        if (delErr) throw new Error(`Destination card(s) were saved, but removing original(s) failed: ${delErr.message}`);
         for (const oldId of removableSourceIds) this.cards.delete(oldId);
         this.cleanupCachedMedia(removedSources);
         if (oldKeys.length) {
@@ -2541,4 +2738,4 @@ class CloudSyncService {
   }
 }
 
-module.exports = { CloudSyncService, normalizeR2Url, compressThumbBuffer, isAuthRejectionError, safeStorageFileName, makeCloudArtKey };
+module.exports = { CloudSyncService, normalizeR2Url, parseCloudMediaKey, compressThumbBuffer, isAuthRejectionError, safeStorageFileName, makeCloudArtKey };

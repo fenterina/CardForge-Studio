@@ -14,7 +14,8 @@ function temporaryDirectory(t) {
 
 test('assigning, changing and clearing a legacy card type only changes its index field', (t) => {
   const store = new LibraryStore(temporaryDirectory(t));
-  const card = store.createCard({ title: 'Original', artDataUrl: 'data:image/png;base64,AA==', thumbDataUrl: 'data:image/png;base64,AQ==' });
+  const validPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const card = store.createCard({ title: 'Original', artDataUrl: validPng, thumbDataUrl: 'data:image/png;base64,AQ==' });
   store.createCard({ title: 'Other' });
   const before = fs.readFileSync(store.indexFile, 'utf8');
   const files = [store.cardFilePath(card.id), store.thumbFilePath(card.id), store.artFilePath(card.artFile)];

@@ -5,6 +5,12 @@ const { printFolder } = require('./printTypes');
 const { buildCardData, inferStyleFromVersion } = require('./cardBuilder');
 const { syncNicknameLayout } = require('./nicknameLayout');
 const { alignFrameLayout } = require('./frameLayout');
+const {
+  parseValidatedImageDataUrl,
+  readValidatedImageFile,
+  isSafeSingleSegmentName,
+  resolveContainedPath,
+} = require('./imageValidation');
 
 const DEFAULT_LOCAL_SPACE_ID = 'space_personal';
 
@@ -129,11 +135,27 @@ class LibraryStore {
   }
 
   thumbFilePath(id) {
-    return path.join(this.thumbsDir, `${id}.png`);
+    if (!isSafeSingleSegmentName(String(id || ''))) {
+      throw new Error('Invalid card ID for thumbnail path.');
+    }
+    return resolveContainedPath(this.thumbsDir, `${id}.png`);
+  }
+
+  safeThumbPath(thumbFile) {
+    if (!isSafeSingleSegmentName(thumbFile)) return null;
+    try {
+      return resolveContainedPath(this.thumbsDir, thumbFile);
+    } catch {
+      return null;
+    }
   }
 
   artFilePath(filename) {
-    return path.join(this.artDir, path.basename(filename));
+    const clean = path.basename(String(filename || ''));
+    if (!isSafeSingleSegmentName(clean)) {
+      throw new Error('Invalid art filename.');
+    }
+    return resolveContainedPath(this.artDir, clean);
   }
 
   // ---- Spaces (Local) ----
@@ -349,12 +371,75 @@ class LibraryStore {
       try { fs.rmSync(this.cardFilePath(card.id), { force: true }); } catch {}
       try { fs.rmSync(this.thumbFilePath(card.id), { force: true }); } catch {}
       if (card.thumbFile && !referencedThumbs.has(card.thumbFile)) {
-        try { fs.rmSync(path.join(this.thumbsDir, card.thumbFile), { force: true }); } catch {}
+        const safeThumb = this.safeThumbPath(card.thumbFile);
+        if (safeThumb) {
+          try { fs.rmSync(safeThumb, { force: true }); } catch {}
+        }
       }
       if (card.artFile && !referencedArt.has(card.artFile)) {
         try { fs.rmSync(this.artFilePath(card.artFile), { force: true }); } catch {}
       }
     }
+  }
+
+  removeUploadedCards(uploadedSnapshots = [], { deleteEmptyBatchId = null } = {}) {
+    const expectedById = new Map();
+    for (const snap of Array.isArray(uploadedSnapshots) ? uploadedSnapshots : []) {
+      if (snap && snap.id) {
+        expectedById.set(snap.id, snap.updatedAt ?? null);
+      }
+    }
+
+    const idx = this.readIndex();
+    const removed = [];
+    const keptCardIds = [];
+    const removedIdSet = new Set();
+
+    idx.cards = idx.cards.filter((card) => {
+      if (!expectedById.has(card.id)) return true;
+      const expectedUpdatedAt = expectedById.get(card.id);
+      if (expectedUpdatedAt !== null && card.updatedAt !== expectedUpdatedAt) {
+        keptCardIds.push(card.id);
+        return true;
+      }
+      removed.push(card);
+      removedIdSet.add(card.id);
+      return false;
+    });
+
+    for (const batch of idx.batches) {
+      if (Array.isArray(batch.cardOrder)) {
+        batch.cardOrder = batch.cardOrder.filter((cid) => !removedIdSet.has(cid));
+      }
+    }
+
+    let batchDeleted = false;
+    if (deleteEmptyBatchId) {
+      const remainingInBatch = idx.cards.filter((c) => c.batchId === deleteEmptyBatchId);
+      if (remainingInBatch.length === 0) {
+        const targetIdx = idx.batches.findIndex((b) => b.id === deleteEmptyBatchId);
+        if (targetIdx !== -1) {
+          idx.batches.splice(targetIdx, 1);
+          batchDeleted = true;
+        }
+      } else {
+        for (const c of remainingInBatch) {
+          if (!keptCardIds.includes(c.id)) keptCardIds.push(c.id);
+        }
+      }
+    }
+
+    if (removed.length || batchDeleted) {
+      this.writeIndex(idx);
+    }
+    if (removed.length) {
+      this.cleanupDeletedCardFiles(removed, idx.cards);
+    }
+    return {
+      removedCardIds: removed.map((c) => c.id),
+      keptCardIds,
+      batchDeleted,
+    };
   }
 
   deleteBatch(id, { removeCards = true } = {}) {
@@ -478,18 +563,17 @@ class LibraryStore {
 
   saveArtFromPath(sourcePath, hintName = 'art') {
     if (!sourcePath || !fs.existsSync(sourcePath)) return null;
-    const ext = path.extname(sourcePath).toLowerCase() || '.png';
+    const { buffer, ext } = readValidatedImageFile(sourcePath);
     const filename = `${safeFileName(hintName)}-${crypto.randomBytes(3).toString('hex')}${ext}`;
-    fs.copyFileSync(sourcePath, this.artFilePath(filename));
+    fs.writeFileSync(this.artFilePath(filename), buffer);
     return filename;
   }
 
   saveArtFromDataUrl(dataUrl, hintName = 'art') {
-    const match = /^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/.exec(dataUrl || '');
-    if (!match) return null;
-    const ext = match[1] === 'jpeg' ? '.jpg' : `.${match[1]}`;
+    if (!dataUrl) return null;
+    const { buffer, ext } = parseValidatedImageDataUrl(dataUrl);
     const filename = `${safeFileName(hintName)}-${crypto.randomBytes(3).toString('hex')}${ext}`;
-    fs.writeFileSync(this.artFilePath(filename), Buffer.from(match[2], 'base64'));
+    fs.writeFileSync(this.artFilePath(filename), buffer);
     return filename;
   }
 
@@ -556,7 +640,7 @@ class LibraryStore {
       })
       .map((c) => ({
         ...c,
-        hasThumb: Boolean(c.thumbFile && thumbFiles.has(c.thumbFile)),
+        hasThumb: Boolean(c.thumbFile && isSafeSingleSegmentName(c.thumbFile) && thumbFiles.has(c.thumbFile)),
       }));
 
     const timeOf = (val) => {
@@ -611,10 +695,11 @@ class LibraryStore {
       syncNicknameLayout(cardData?.text);
       alignFrameLayout(cardData);
     }
+    const safeThumb = this.safeThumbPath(meta.thumbFile);
     return {
       ...meta,
       displayTitle: getDisplayTitle(meta),
-      hasThumb: Boolean(meta.thumbFile && fs.existsSync(path.join(this.thumbsDir, meta.thumbFile))),
+      hasThumb: Boolean(safeThumb && fs.existsSync(safeThumb)),
       cardData,
     };
   }
@@ -763,7 +848,7 @@ class LibraryStore {
       meta.thumbFile = this.saveThumbnailDataUrl(id, patch.thumbDataUrl);
     }
 
-    for (const field of ['title', 'batchId', 'status', 'customer', 'notes', 'style', 'thumbFile']) {
+    for (const field of ['title', 'batchId', 'status', 'customer', 'notes', 'style']) {
       if (patch[field] !== undefined) meta[field] = patch[field];
     }
     if (patch.libraryTitle !== undefined) {
@@ -796,8 +881,16 @@ class LibraryStore {
     });
     if (existing.hasThumb) {
       try {
-        fs.copyFileSync(this.thumbFilePath(id), this.thumbFilePath(newCard.id));
-        return this.updateCard(newCard.id, { thumbFile: `${newCard.id}.png` });
+        const srcThumb = this.safeThumbPath(existing.thumbFile) || this.thumbFilePath(id);
+        const dstThumb = this.thumbFilePath(newCard.id);
+        fs.copyFileSync(srcThumb, dstThumb);
+        const idx = this.readIndex();
+        const createdMeta = idx.cards.find((c) => c.id === newCard.id);
+        if (createdMeta) {
+          createdMeta.thumbFile = `${newCard.id}.png`;
+          this.writeIndex(idx);
+        }
+        return this.getCard(newCard.id);
       } catch {}
     }
     return newCard;
@@ -909,8 +1002,7 @@ class LibraryStore {
 
   // ---- Import / Export .cardconjurer ----
 
-  importCardConjurerFile(filePath, batchId = null) {
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  importCardConjurerData(raw, batchId = null) {
     const entries = Array.isArray(raw) ? raw : [{ key: raw?.text?.title?.text || 'Imported Card', data: raw }];
     const imported = [];
     for (const entry of entries) {
@@ -929,6 +1021,11 @@ class LibraryStore {
       imported.push(created);
     }
     return imported;
+  }
+
+  importCardConjurerFile(filePath, batchId = null) {
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return this.importCardConjurerData(raw, batchId);
   }
 
   exportCardConjurerBundle(cardIds, outPath, embedArt = true) {

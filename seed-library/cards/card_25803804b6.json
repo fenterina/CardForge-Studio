@@ -1,0 +1,234 @@
+{
+  "width": 2010,
+  "height": 2814,
+  "marginX": 0,
+  "marginY": 0,
+  "margins": false,
+  "noCorners": false,
+  "frames": [
+    {
+      "name": "White Power/Toughness",
+      "src": "/img/frames/m15/regular/m15PTW.png",
+      "bounds": {
+        "x": 0.7573,
+        "y": 0.8848,
+        "width": 0.188,
+        "height": 0.0733
+      },
+      "masks": []
+    },
+    {
+      "name": "Red Holo Stamp",
+      "src": "/img/frames/m15/holoStamps/m15HoloStampR.png",
+      "bounds": {
+        "x": 0.436,
+        "y": 0.9034,
+        "width": 0.128,
+        "height": 0.0458
+      },
+      "masks": []
+    },
+    {
+      "name": "Red Legend Crown",
+      "src": "/img/frames/m15/crowns/m15CrownR.png",
+      "bounds": {
+        "x": 0.0274,
+        "y": 0.0191,
+        "width": 0.9454,
+        "height": 0.1667
+      },
+      "masks": []
+    },
+    {
+      "name": "Legend Crown Border Cover",
+      "src": "/img/black.png",
+      "bounds": {
+        "x": 0.0394,
+        "y": 0.0277,
+        "width": 0.9214,
+        "height": 0.0177
+      },
+      "masks": []
+    },
+    {
+      "name": "Red Frame",
+      "src": "/img/frames/promo/openHouse/r.png",
+      "masks": []
+    }
+  ],
+  "artSource": "/img/blank.png",
+  "artBounds": {
+    "x": 0.0614,
+    "y": 0.1124,
+    "width": 0.8774,
+    "height": 0.8086
+  },
+  "artX": 0,
+  "artY": 0,
+  "artZoom": 1,
+  "artRotate": 0,
+  "setSymbolSource": "/img/setSymbols/official/war-m.svg",
+  "setSymbolBounds": {
+    "x": 0.9213,
+    "y": 0.6743,
+    "width": 0.12,
+    "height": 0.041,
+    "vertical": "center",
+    "horizontal": "right"
+  },
+  "setSymbolX": 0.9213,
+  "setSymbolY": 0.6743,
+  "setSymbolZoom": 1,
+  "watermarkSource": "/img/blank.png",
+  "watermarkBounds": {
+    "x": 0.5,
+    "y": 0.8177,
+    "width": 0.75,
+    "height": 0.1472
+  },
+  "watermarkX": 0.5,
+  "watermarkY": 0.8177,
+  "watermarkZoom": 1,
+  "watermarkLeft": "none",
+  "watermarkRight": "none",
+  "watermarkOpacity": 0.4,
+  "version": "promoOpenHouse",
+  "manaSymbols": [],
+  "onload": null,
+  "text": {
+    "mana": {
+      "name": "Mana Cost",
+      "text": "{1}{r}{w}{g}",
+      "y": 0.0613,
+      "width": 0.9292,
+      "height": 0.03380952380952381,
+      "oneLine": true,
+      "size": 0.043345543345543344,
+      "align": "right",
+      "shadowX": -0.001,
+      "shadowY": 0.0029,
+      "manaCost": true,
+      "manaSpacing": 0
+    },
+    "title": {
+      "name": "Title",
+      "text": "Gideon, Mighty Little Man",
+      "x": 0.0854,
+      "y": 0.0522,
+      "width": 0.8292,
+      "height": 0.0543,
+      "oneLine": true,
+      "font": "belerenb",
+      "size": 0.0381
+    },
+    "type": {
+      "name": "Type",
+      "text": "Legendary Creature — Human Warrior",
+      "x": 0.0854,
+      "y": 0.65,
+      "width": 0.8292,
+      "height": 0.0543,
+      "oneLine": true,
+      "font": "belerenb",
+      "size": 0.0324,
+      "color": "white",
+      "shadowX": 0.0014,
+      "shadowY": 0.001
+    },
+    "rules": {
+      "name": "Rules Text",
+      "text": "Indestructible\nWhenever an enchantment, artifact, sorcery, or equipment spell enters the battlefield put a +1/+1 counter on Gideon, Mighty Little Man and one other target creature.{flavor}“Small in stature, mighty in spirit.”",
+      "x": 0.086,
+      "y": 0.7143,
+      "width": 0.828,
+      "height": 0.2048,
+      "size": 0.0362,
+      "color": "white",
+      "shadowX": 0.0014,
+      "shadowY": 0.001
+    },
+    "pt": {
+      "name": "Power/Toughness",
+      "text": "3/3",
+      "x": 0.7928,
+      "y": 0.902,
+      "width": 0.1367,
+      "height": 0.0372,
+      "size": 0.0372,
+      "font": "belerenbsc",
+      "oneLine": true,
+      "align": "center"
+    }
+  },
+  "bottomInfo": {
+    "midLeft": {
+      "text": "{elemidinfo-set} • {elemidinfo-language}  {savex}{fontbelerenbsc}{fontsize2.814}{upinline1.407}￮{savex2}{elemidinfo-artist}",
+      "x": 0.0647,
+      "y": 0.9548,
+      "width": 0.8707,
+      "height": 0.0171,
+      "oneLine": true,
+      "font": "gothammedium",
+      "size": 0.0171,
+      "color": "white",
+      "outlineWidth": 0.003
+    },
+    "topLeft": {
+      "text": "{elemidinfo-number}",
+      "x": 0.0647,
+      "y": 0.9377,
+      "width": 0.8707,
+      "height": 0.0171,
+      "oneLine": true,
+      "font": "gothammedium",
+      "size": 0.0171,
+      "color": "white",
+      "outlineWidth": 0.003
+    },
+    "note": {
+      "text": "{loadx2}{elemidinfo-note}",
+      "x": 0.0647,
+      "y": 0.9377,
+      "width": 0.8707,
+      "height": 0.0171,
+      "oneLine": true,
+      "font": "gothammedium",
+      "size": 0.0171,
+      "color": "white",
+      "outlineWidth": 0.003
+    },
+    "rarity": {
+      "text": "{loadx}{elemidinfo-rarity}",
+      "x": 0.0647,
+      "y": 0.9377,
+      "width": 0.8707,
+      "height": 0.0171,
+      "oneLine": true,
+      "font": "gothammedium",
+      "size": 0.0171,
+      "color": "white",
+      "outlineWidth": 0.003
+    }
+  },
+  "bottomInfoColor": "white",
+  "bottomInfoTranslate": {
+    "x": 0,
+    "y": 0
+  },
+  "bottomInfoRotate": 0,
+  "bottomInfoZoom": 1,
+  "hideBottomInfoBorder": false,
+  "showsFlavorBar": true,
+  "infoNumber": "001/100",
+  "infoRarity": "M",
+  "infoSet": "2026",
+  "infoLanguage": "",
+  "infoNote": "",
+  "infoYear": "2026",
+  "infoArtist": "YVOC",
+  "serialNumber": "",
+  "serialTotal": "",
+  "serialX": 0,
+  "serialY": 0,
+  "serialScale": 1
+}
