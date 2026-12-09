@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativeImage, safeStorage, powerMonitor, clipboard, session } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, Menu, nativeImage, safeStorage, powerMonitor, clipboard, ClipboardItem, session } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -16,6 +16,7 @@ const { startLocalApi, DEFAULT_PORT } = require('./localApi');
 const { EditorSessionGuard } = require('./editorSessionGuard');
 const { isEditorAccessAuthorized, assertEditorAccess } = require('./editorAuthGate');
 const { createPermissionController } = require('./permissionPolicy');
+const { readClipboardImage } = require('./clipboardImage');
 
 const TOPBAR_HEIGHT = 38;
 const BROWSER_TABS_HEIGHT = 34;
@@ -2079,7 +2080,9 @@ function registerIpc(updates) {
     if (image.isEmpty()) {
       throw new Error('Rendered PNG image could not be decoded for clipboard.');
     }
-    clipboard.writeImage(image);
+    await clipboard.write([new ClipboardItem({
+      'image/png': new Blob([pngBuffer], { type: 'image/png' }),
+    })]);
     const size = image.getSize();
     return {
       ok: true,
@@ -2265,8 +2268,7 @@ function registerIpc(updates) {
         frame !== event.sender.mainFrame || frame.origin !== new URL(CARDCONJURER_URL).origin) {
       throw new Error('Clipboard image paste is only available in the card editor.');
     }
-    const image = clipboard.readImage();
-    return image.isEmpty() ? null : image.toPNG();
+    return readClipboardImage(clipboard);
   });
 
   ipcMain.handle('editor:setVisible', (_e, visible) => {

@@ -23,11 +23,16 @@ window.addEventListener('click', async (event) => {
   event.preventDefault();
   event.stopImmediatePropagation();
   try {
-    const png = await ipcRenderer.invoke('editor:readClipboardImage');
+    const image = await ipcRenderer.invoke('editor:readClipboardImage');
     if (!input.isConnected) return;
-    if (png) importArtFile(input, new File([png], 'clipboard.png', { type: 'image/png' }));
-    else notifyEditor('No image found in the clipboard.');
-  } catch {
+    if (!image) {
+      notifyEditor('No image found in the clipboard.');
+      return;
+    }
+    const file = new File([image.bytes], 'clipboard.' + image.type.slice(6), { type: image.type });
+    importArtFile(input, file);
+  } catch (error) {
+    console.error('CardForge clipboard image paste failed', error);
     notifyEditor('Could not paste the clipboard image.');
   }
 }, true);
