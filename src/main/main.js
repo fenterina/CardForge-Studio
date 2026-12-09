@@ -2505,15 +2505,40 @@ function registerIpc(updates) {
     return true;
   });
 
-  ipcMain.handle('editor:resetBlank', () => {
-    pendingReloadCardId = null;
-    pendingResetSeq = editorSession.beginReset();
-    cloudSync?.setEditingCard(null);
-    broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
-    mainWindow?.webContents.send('editor:cardChanged', { cardId: null, title: 'New Unsaved Card' });
-    mainWindow?.webContents.send('editor:status', { state: 'loading', message: 'Resetting editor...' });
-    editorView?.webContents.loadURL(CARDCONJURER_URL);
-    return true;
+  let blankRequestPending = false;
+  ipcMain.handle('editor:resetBlank', async () => {
+    const contents = editorView?.webContents;
+    if (!contents || contents.isDestroyed() || blankRequestPending || editorSavePending || editorSession.isLoading()) return false;
+    const { loadSeq, activeCardId } = editorSession;
+    blankRequestPending = true;
+    try {
+      if (!activeCardId) {
+        const empty = await contents.executeJavaScript('window.__cfHistory?.isPristineBlank?.()').catch(() => false);
+        if (empty === true) return false;
+      }
+      const choice = await showCustomDialog({
+        title: 'Start a blank card?',
+        message: 'Starting a blank card discards any unsaved changes. To save your work, choose Keep Editing, then Save to Batch.',
+        defaultButton: 'cancel',
+        buttons: [
+          { id: 'cancel', label: 'Keep Editing', tone: 'secondary' },
+          { id: 'discard', label: 'Discard and Start Blank', tone: 'danger' },
+        ],
+      });
+      if (choice !== 'discard' || editorSavePending || !editorSession.isCurrentLoad(loadSeq) ||
+          editorSession.activeCardId !== activeCardId || contents !== editorView?.webContents || contents.isDestroyed()) return false;
+
+      pendingReloadCardId = null;
+      pendingResetSeq = editorSession.beginReset();
+      cloudSync?.setEditingCard(null);
+      broadcastEditorHistoryState({ canUndo: false, canRedo: false, undoCount: 0, redoCount: 0 });
+      mainWindow?.webContents.send('editor:cardChanged', { cardId: null, title: 'New Unsaved Card' });
+      mainWindow?.webContents.send('editor:status', { state: 'loading', message: 'Resetting editor...' });
+      await contents.loadURL(CARDCONJURER_URL);
+      return true;
+    } finally {
+      blankRequestPending = false;
+    }
   });
 
   // Card Editor Undo / Redo History

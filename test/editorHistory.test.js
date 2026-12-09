@@ -145,6 +145,33 @@ function createEditorHarness({ onLoadCard, onArtEdited, onRedraw } = {}) {
   };
 }
 
+test('Blank only skips confirmation for a pristine, empty draft', () => {
+  const h = createEditorHarness();
+  const history = h.window.__cfHistory;
+  h.window.card = { frames: [], text: {}, artSource: '/img/blank.png' };
+  history.resetBaseline();
+  assert.equal(history.isPristineBlank(), true);
+
+  // A restored draft may already contain work when history first attaches.
+  for (const fields of [
+    { frames: [{ name: 'Borderless' }] },
+    { text: { title: { text: 'New title' } } },
+    { artSource: 'blob:uploaded-art' },
+  ]) {
+    h.window.card = { frames: [], text: {}, ...fields };
+    history.resetBaseline();
+    assert.equal(history.isPristineBlank(), false);
+  }
+
+  h.window.card = { frames: [], text: {}, artZoom: 1 };
+  history.resetBaseline();
+  h.window.card.artZoom = 2;
+  assert.equal(history.isPristineBlank(), false);
+  h.window.card.artZoom = 1;
+  h.dispatchDoc('input', { target: { tagName: 'TEXTAREA' } });
+  assert.equal(history.isPristineBlank(), false);
+});
+
 test('undo keeps redo enabled even when CardConjurer loadCard/redraw mutates card metadata afterwards', async () => {
   const h = createEditorHarness({
     onLoadCard: (win) => {

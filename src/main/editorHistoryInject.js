@@ -811,6 +811,13 @@
     redo: () => redo('toolbar'),
     resetBaseline,
     captureNow,
+    isPristineBlank: () => {
+      const card = window.card;
+      if (!card || paused || isRestoring || isPointerDown || captureTimer || index !== 0 || stack.length !== 1) return false;
+      if (card.frames?.length || Object.values(card.text || {}).some((box) => String(box?.text ?? '').trim())) return false;
+      if ([card.artSource, card.setSymbolSource, card.watermarkSource].some((src) => src && src !== '/img/blank.png')) return false;
+      return matchesSnapshot(stack[0], captureSnapshot());
+    },
     setPaused: (val) => {
       paused = Boolean(val);
       if (paused) {

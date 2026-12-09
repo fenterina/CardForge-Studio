@@ -47,6 +47,7 @@ const els = {
   editorActions: document.getElementById('editor-actions'),
   btnEditorUndo: document.getElementById('btn-editor-undo'),
   btnEditorRedo: document.getElementById('btn-editor-redo'),
+  btnEditorBlank: document.getElementById('btn-editor-blank'),
   btnEditorSave: document.getElementById('btn-editor-save'),
   batchMenu: document.getElementById('batch-menu'),
   spaceMenu: document.getElementById('space-menu'),
@@ -448,7 +449,8 @@ function showActionDialog(spec = {}) {
       btn.textContent = b.label || 'OK';
       btn.addEventListener('click', () => finishActionDialog(b.id === 'cancel' ? null : b.id));
       actionDialogFooterEl.appendChild(btn);
-      if (tone === 'primary' || tone === 'danger') focusTarget = btn;
+      const shouldFocus = spec.defaultButton ? b.id === spec.defaultButton : tone === 'primary' || tone === 'danger';
+      if (shouldFocus) focusTarget = btn;
     }
 
     state.modalOpenCount += 1;
@@ -1218,6 +1220,7 @@ function batchOptions() {
 }
 
 function updateEditorSaveButton() {
+  els.btnEditorBlank.disabled = state.editorLoading || state.editorSaving;
   const btn = els.btnEditorSave;
   if (!btn) return;
   const busy = state.editorLoading || state.editorSaving;
@@ -3352,9 +3355,12 @@ document.getElementById('btn-editor-reload').addEventListener('click', () => {
   setEditorLoading(true);
   api.reloadEditor();
 });
-document.getElementById('btn-editor-blank').addEventListener('click', () => {
-  setEditorLoading(true);
-  api.resetEditorBlank();
+els.btnEditorBlank.addEventListener('click', async () => {
+  try {
+    await api.resetEditorBlank();
+  } catch (err) {
+    showToast(`Could not start a blank card: ${err.message}`, 4000);
+  }
 });
 
 // Form submissions
