@@ -260,6 +260,8 @@ test('package.json extraResources ships dedicated seed-library separate from dev
 test('permissionPolicy denies sensitive permissions by default and prompts in browser context', async () => {
   const editorPolicy = createPermissionController({ context: 'editor' });
   assert.equal(editorPolicy.checkPermission('fullscreen', 'https://cardconjurer.app'), true);
+  assert.equal(editorPolicy.checkPermission('clipboard-read', 'https://cardconjurer.app'), false);
+  assert.equal(await editorPolicy.handlePermissionRequest('clipboard-read', 'https://cardconjurer.app'), false);
   assert.equal(editorPolicy.checkPermission('media', 'https://cardconjurer.app'), false);
   assert.equal(await editorPolicy.handlePermissionRequest('media', 'https://cardconjurer.app', { mediaTypes: ['video'] }), false);
   assert.equal(await editorPolicy.handlePermissionRequest('geolocation', 'https://cardconjurer.app'), false);

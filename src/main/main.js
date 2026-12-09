@@ -2259,6 +2259,16 @@ function registerIpc(updates) {
   });
 
   // Live Editor Bridge
+  ipcMain.handle('editor:readClipboardImage', (event) => {
+    const frame = event.senderFrame;
+    if (!editorVisible || event.sender !== editorView?.webContents || !frame ||
+        frame !== event.sender.mainFrame || frame.origin !== new URL(CARDCONJURER_URL).origin) {
+      throw new Error('Clipboard image paste is only available in the card editor.');
+    }
+    const image = clipboard.readImage();
+    return image.isEmpty() ? null : image.toPNG();
+  });
+
   ipcMain.handle('editor:setVisible', (_e, visible) => {
     return setEditorVisible(visible);
   });

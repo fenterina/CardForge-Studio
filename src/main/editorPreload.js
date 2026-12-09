@@ -1,4 +1,46 @@
-const { ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
+
+function getArtInput() {
+  return document.querySelector('#creator-menu-art input[type="file"][data-dropFunction="uploadArt"]');
+}
+
+function importArtFile(input, file) {
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  input.files = transfer.files;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function notifyEditor(message) {
+  contextBridge.executeInMainWorld({ func: (text) => window.notify(text), args: [message] });
+}
+
+// Use the normal art upload so pasted images respect the editor's autofit setting.
+window.addEventListener('click', async (event) => {
+  if (!event.isTrusted || !event.target.closest?.('#creator-menu-art button[onclick^="pasteArt("]')) return;
+  const input = getArtInput();
+  if (!input) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  try {
+    const png = await ipcRenderer.invoke('editor:readClipboardImage');
+    if (!input.isConnected) return;
+    if (png) importArtFile(input, new File([png], 'clipboard.png', { type: 'image/png' }));
+    else notifyEditor('No image found in the clipboard.');
+  } catch {
+    notifyEditor('Could not paste the clipboard image.');
+  }
+}, true);
+
+window.addEventListener('paste', (event) => {
+  if (event.target.isContentEditable || event.target.closest?.('input, textarea')) return;
+  const input = getArtInput();
+  const image = Array.from(event.clipboardData?.files || []).find((file) => file.type.startsWith('image/'));
+  if (!input || !image) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  importArtFile(input, image);
+}, true);
 
 // Keep CardConjurer's image controls on the same print-type and folder rules as the library.
 window.addEventListener('click', (event) => {
