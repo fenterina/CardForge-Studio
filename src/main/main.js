@@ -9,6 +9,7 @@ const { CloudSyncService } = require('./cloudSync');
 const { syncNicknameLayout } = require('./nicknameLayout');
 const { fitNewArt } = require('./fitNewArt');
 const { alignFrameLayout, frameLayouts } = require('./frameLayout');
+const { titleManaSuffix, installTitleManaRepair } = require('./titleMana');
 const { downloadCardImages, renderCardPngBuffers, CardPngWorker, writeCardImage } = require('./cardImageExport');
 const { CardPngCache, makeCardPngFingerprint } = require('./cardPngCache');
 const { printTypes, printFolder, prepareDownloadDirectory } = require('./printTypes');
@@ -1241,6 +1242,7 @@ function createWindow() {
           const autoFit = document.getElementById('art-update-autofit');
           if (autoFit) autoFit.checked = localStorage.getItem('autoFit') !== 'false';
           window.drawText = function (...args) {
+            document.getElementById('text-editor')?.cfRefreshManaRepair?.();
             alignLayout(window.card);
             syncLayout(window.card?.text);
             return drawText.apply(this, args);
@@ -1249,6 +1251,7 @@ function createWindow() {
         }
 
         const applyAllPatches = () => {
+          (${installTitleManaRepair.toString()})(${titleManaSuffix.toString()});
           attachCanvasGestures();
           clearLegacy();
           patchCollectorDefaults();
