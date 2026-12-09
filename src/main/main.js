@@ -8,6 +8,7 @@ const { LibraryStore, safeFileName, getDisplayTitle } = require('./libraryStore'
 const { CloudSyncService } = require('./cloudSync');
 const { syncNicknameLayout } = require('./nicknameLayout');
 const { fitNewArt } = require('./fitNewArt');
+const { loadEditorCard } = require('./loadEditorCard');
 const { alignFrameLayout, frameLayouts } = require('./frameLayout');
 const { titleManaSuffix, installTitleManaRepair } = require('./titleMana');
 const { downloadCardImages, renderCardPngBuffers, CardPngWorker, writeCardImage } = require('./cardImageExport');
@@ -760,7 +761,7 @@ async function openCardInEditor(cardId) {
                 throw new Error('Card data exceeded browser localStorage quota');
               }
             }
-            await window.loadCard(key);
+            await (${loadEditorCard.toString()})(key);
           } finally {
             try { localStorage.removeItem(key); } catch {}
           }
