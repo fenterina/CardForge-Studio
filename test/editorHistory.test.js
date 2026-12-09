@@ -145,6 +145,19 @@ function createEditorHarness({ onLoadCard, onArtEdited, onRedraw } = {}) {
   };
 }
 
+test('Blank compares live edits with the saved model even before history updates', () => {
+  const { window } = createEditorHarness();
+  const history = window.__cfHistory;
+  window.card.title = 'Two Souls One Journey';
+  const saved = history.cardSignature();
+  assert.equal(history.matchesSavedCard(saved), true);
+  window.card.title = 'Edited while saving';
+  assert.equal(history.matchesSavedCard(saved), false);
+  window.card.title = 'Two Souls One Journey';
+  assert.equal(history.matchesSavedCard(saved), true);
+  assert.equal(history.matchesSavedCard(null), false);
+});
+
 test('Blank only skips confirmation for a pristine, empty draft', () => {
   const h = createEditorHarness();
   const history = h.window.__cfHistory;

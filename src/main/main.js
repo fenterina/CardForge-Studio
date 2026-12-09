@@ -551,6 +551,7 @@ async function captureEditorSnapshot(maxThumbWidth = 420, includeFullPng = false
 
       // Text input schedules a delayed redraw. Flush it before saving the model and preview.
       await window.drawText();
+      const savedSignature = ${Boolean(includeFullPng)} ? window.__cfHistory?.cardSignature() : null;
       const cleanCard = JSON.parse(JSON.stringify(window.card));
       if (Array.isArray(cleanCard.frames)) {
         cleanCard.frames.forEach((f) => {
@@ -603,6 +604,7 @@ async function captureEditorSnapshot(maxThumbWidth = 420, includeFullPng = false
 
       return {
         cardData: cleanCard,
+        savedSignature,
         thumbDataUrl,
         fullPngDataUrl,
         showCollectorInfo: localStorage.getItem('enableCollectorInfo') !== 'false',
@@ -797,6 +799,7 @@ async function openCardInEditor(cardId) {
           if (window.__cfHistory) {
             window.__cfHistory.setPaused(false);
             window.__cfHistory.resetBaseline();
+            window.__cfSavedSignature = window.__cfHistory.cardSignature();
           }
           window.__cfLoadedCardId = targetCardId;
           window.__cfLoadState = 'ready';
@@ -2420,6 +2423,11 @@ function registerIpc(updates) {
       editorSession.bindSavedCard(saved.id, null);
     }
     await syncEditorLoadedCardId(saved.id, 'ready');
+    if (editorSession.isCurrentLoad(initialLoadSeq)) {
+      await editorView.webContents.executeJavaScript(
+        `if (window.__cfLoadedCardId === ${JSON.stringify(saved.id)}) window.__cfSavedSignature = ${JSON.stringify(snap.savedSignature ?? null)}; true;`
+      ).catch(() => {});
+    }
     if (pngCache && typeof snap.fullPngDataUrl === 'string' && snap.fullPngDataUrl.startsWith('data:image/png;base64,')) {
       try {
         const pngBuffer = Buffer.from(snap.fullPngDataUrl.slice('data:image/png;base64,'.length), 'base64');
@@ -2516,16 +2524,22 @@ function registerIpc(updates) {
         const empty = await contents.executeJavaScript('window.__cfHistory?.isPristineBlank?.()').catch(() => false);
         if (empty === true) return false;
       }
-      const choice = await showCustomDialog({
-        title: 'Start a blank card?',
-        message: 'Starting a blank card discards any unsaved changes. To save your work, choose Keep Editing, then Save to Batch.',
-        defaultButton: 'cancel',
-        buttons: [
-          { id: 'cancel', label: 'Keep Editing', tone: 'secondary' },
-          { id: 'discard', label: 'Discard and Start Blank', tone: 'danger' },
-        ],
-      });
-      if (choice !== 'discard' || editorSavePending || !editorSession.isCurrentLoad(loadSeq) ||
+      const saved = activeCardId && await contents.executeJavaScript(
+        `window.__cfLoadedCardId === ${JSON.stringify(activeCardId)} && window.__cfHistory?.matchesSavedCard(window.__cfSavedSignature)`
+      ).catch(() => false);
+      if (!saved) {
+        const choice = await showCustomDialog({
+          title: 'Start a blank card?',
+          message: 'Starting a blank card discards any unsaved changes. To save your work, choose Keep Editing, then Save to Batch.',
+          defaultButton: 'cancel',
+          buttons: [
+            { id: 'cancel', label: 'Keep Editing', tone: 'secondary' },
+            { id: 'discard', label: 'Discard and Start Blank', tone: 'danger' },
+          ],
+        });
+        if (choice !== 'discard') return false;
+      }
+      if (editorSavePending || !editorSession.isCurrentLoad(loadSeq) ||
           editorSession.activeCardId !== activeCardId || contents !== editorView?.webContents || contents.isDestroyed()) return false;
 
       pendingReloadCardId = null;

@@ -811,6 +811,9 @@
     redo: () => redo('toolbar'),
     resetBaseline,
     captureNow,
+    cardSignature: () => captureSnapshot()?.json ?? null,
+    matchesSavedCard: (signature) => typeof signature === 'string' && !paused && !isRestoring &&
+      !pendingRestore && !isPointerDown && signature === captureSnapshot()?.json,
     isPristineBlank: () => {
       const card = window.card;
       if (!card || paused || isRestoring || isPointerDown || captureTimer || index !== 0 || stack.length !== 1) return false;
