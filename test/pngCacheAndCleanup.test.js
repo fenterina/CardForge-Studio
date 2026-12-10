@@ -29,7 +29,7 @@ test('CardPngCache stores clean PNG filenames, validates fingerprints, removes o
   assert.equal(cache.getValidPath(cardA.id, fpA), stored.filePath);
   assert.deepEqual(cache.getCachedIds([cardA], true), ['card_a']);
 
-  const legacyFingerprint = `${cardA.updatedAt}|r:|t:Lightning Bolt|c:1`;
+  const legacyFingerprint = `render:2|${cardA.updatedAt}|r:|t:Lightning Bolt|c:1`;
   cache.index.entries[cardA.id].fingerprint = legacyFingerprint;
   assert.equal(cache.getValidPath(cardA.id, fpA), null);
   assert.deepEqual(cache.getCachedIds([cardA], true), []);

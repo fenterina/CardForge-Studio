@@ -9,7 +9,7 @@ const { CloudSyncService } = require('./cloudSync');
 const { syncNicknameLayout } = require('./nicknameLayout');
 const { fitNewArt } = require('./fitNewArt');
 const { loadEditorCard } = require('./loadEditorCard');
-const { alignFrameLayout, frameLayouts } = require('./frameLayout');
+const { alignFrameLayout, frameLayouts, tokenLayouts } = require('./frameLayout');
 const { titleManaSuffix, installTitleManaRepair } = require('./titleMana');
 const { downloadCardImages, renderCardPngBuffers, CardPngWorker, writeCardImage } = require('./cardImageExport');
 const { CardPngCache, makeCardPngFingerprint } = require('./cardPngCache');
@@ -1220,17 +1220,12 @@ function createWindow() {
           if (typeof drawText !== 'function' || drawText.__cfNicknameLayout) return;
           const syncLayout = ${syncNicknameLayout.toString()};
           const frameLayouts = ${JSON.stringify(frameLayouts)};
+          const tokenLayouts = ${JSON.stringify(tokenLayouts)};
           const alignLayout = ${alignFrameLayout.toString()};
           const drawFrames = window.drawFrames;
           if (typeof drawFrames === 'function' && !drawFrames.cfFrameLayout) {
             window.drawFrames = function (...args) {
-              const card = window.card;
-              const { type, rules } = card?.text || {};
-              const typeY = type?.y, rulesY = rules?.y, rulesHeight = rules?.height;
-              const colorsChanged = alignLayout(card);
-              if (colorsChanged || typeY !== type?.y || rulesY !== rules?.y || rulesHeight !== rules?.height) {
-                window.drawTextBuffer();
-              }
+              if (alignLayout(window.card)) window.drawTextBuffer();
               return drawFrames.apply(this, args);
             };
             window.drawFrames.cfFrameLayout = true;
@@ -1238,7 +1233,7 @@ function createWindow() {
           const originalFit = window.autoFitArt;
           if (typeof originalFit === 'function' && !originalFit.cfFrameLayout) {
             window.autoFitArt = function (...args) {
-              alignLayout(window.card);
+              if (alignLayout(window.card)) window.drawTextBuffer();
               return originalFit.apply(this, args);
             };
             window.autoFitArt.cfFrameLayout = true;

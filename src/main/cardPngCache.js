@@ -15,7 +15,7 @@ function makeCardPngFingerprint(meta, showCollectorInfo = true) {
   const title = getDisplayTitle(meta);
   const updatedAt = String(meta.updatedAt || meta.createdAt || '');
   const revision = meta.revision !== undefined && meta.revision !== null ? String(meta.revision) : '';
-  return `render:2|${updatedAt}|r:${revision}|t:${title}|c:${showCollectorInfo ? '1' : '0'}`;
+  return `render:3|${updatedAt}|r:${revision}|t:${title}|c:${showCollectorInfo ? '1' : '0'}`;
 }
 
 class CardPngCache {

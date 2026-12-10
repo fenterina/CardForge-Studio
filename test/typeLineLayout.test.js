@@ -3,6 +3,73 @@ const assert = require('node:assert/strict');
 const { buildCardData } = require('../src/main/cardBuilder');
 const { alignFrameLayout } = require('../src/main/frameLayout');
 
+const greenShort = { src: '/img/frames/token/short/tokenFrameGShort.png', masks: [] };
+
+test('a visible Short token overrides the standard base card under it, including after saving', () => {
+  const card = buildCardData({ style: 'standard', title: 'Karaya, Bear Rider of the Grove',
+    type: 'Token Creature — Bear Rider', rules: 'Bear rider', pt: '2/2' });
+  const original = structuredClone(card);
+  // The editor can add a frame without loading its version.
+  card.frames.unshift(greenShort);
+  assert.equal(alignFrameLayout(card), true);
+  assert.equal(card.text.type.y.toFixed(5), '0.67810');
+  assert.equal(card.text.rules.y.toFixed(5), '0.74240');
+  assert.equal(card.text.rules.height.toFixed(5), '0.17670');
+  assert.equal(card.setSymbolY.toFixed(5), '0.70240');
+  assert.equal(card.setSymbolBounds.y, card.setSymbolY);
+  assert.equal(card.text.title.align, 'center');
+  assert.deepEqual(card.text.pt, original.text.pt);
+  assert.deepEqual(card.artBounds, original.artBounds);
+  assert.equal(card.text.type.text, original.text.type.text);
+  const reopened = JSON.parse(JSON.stringify(card));
+  assert.equal(alignFrameLayout(reopened), false);
+  reopened.frames.shift();
+  alignFrameLayout(reopened);
+  assert.deepEqual(reopened, original);
+});
+
+test('the visible token variant controls the type bar, even with a stale version or hidden frame', () => {
+  const card = buildCardData({ style: 'standard' });
+  card.version = 'tokenShort';
+  for (const [source, typeY] of [
+    ['short/frameC.png', 0.65 + 59 / 2100],
+    ['regular/tokenFrameGRegular.png', 0.65],
+    ['tall/tokenFrameGTall.png', 0.5664],
+    ['textless/tokenFrameGTextless.png', 0.8196],
+    ['m15/regular/nyx/g.png', 0.65],
+    ['m15/textless/g.png', 0.8196],
+    ['textless-borderless/snow.png', 0.8196],
+  ]) {
+    card.frames = [{ ...greenShort, opacity: 0 }, { src: 'https://cardconjurer.app/img/frames/token/' + source + '?v=1' }];
+    alignFrameLayout(card);
+    assert.equal(card.text.type.y, typeY);
+  }
+});
+
+test('token section masks align only their own boxes and preserve manual bounds', () => {
+  const card = buildCardData({ style: 'standard' });
+  const original = structuredClone(card);
+  card.frames.unshift({ ...greenShort, masks: [{ name: 'Type' }] });
+  alignFrameLayout(card);
+  assert.equal(card.text.type.y.toFixed(5), '0.67810');
+  assert.deepEqual(card.text.rules, original.text.rules);
+  assert.deepEqual(card.text.title, original.text.title);
+
+  card.frames = [greenShort];
+  card.text.type.y = 0.701;
+  card.text.rules.y = 0.81;
+  card.text.title.align = 'right';
+  card.setSymbolY = 0.69;
+  const text = structuredClone(card.text);
+  alignFrameLayout(card);
+  assert.deepEqual(card.text, text);
+  assert.equal(card.setSymbolY, 0.69);
+  card.frames = [{ ...greenShort, bounds: { y: 0.1, height: 0.8 } }, ...original.frames];
+  card.text = original.text;
+  alignFrameLayout(card);
+  assert.deepEqual(card.text, buildCardData({ style: 'standard' }).text);
+});
+
 for (const [style, staleY, expectedY] of [
   ['fullart', 0.5664, 0.65], ['borderless', 0.5664, 0.65], ['standard', 0.65, 0.5664],
 ]) {
