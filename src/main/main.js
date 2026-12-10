@@ -1671,10 +1671,17 @@ function registerIpc(updates) {
     // "All Works" shows all local cards (Personal/local spaces stay local)
     return store.listCards(filters);
   });
-  ipcMain.handle('cards:reorder', async (_e, { batchId, orderedIds } = {}) => {
+  ipcMain.handle('cards:reorder', async (_e, { batchId, orderedIds, sort } = {}) => {
     if (!batchId || batchId === 'all') return { reordered: false };
-    if (cloudSync?.hasBatch(batchId)) return cloudSync.reorderCards(batchId, orderedIds);
-    return store.reorderCards(batchId, orderedIds);
+    const library = cloudSync?.hasBatch(batchId) ? cloudSync : store;
+    if (!sort) return library.reorderCards(batchId, orderedIds);
+    const batchOrder = library.listCards({ batchId, sort }).map((card) => card.id);
+    const batchIds = new Set(batchOrder);
+    const visible = new Set(orderedIds.filter((id) => batchIds.has(id)));
+    const reordered = visible.values();
+    // Fill only the visible slots so hidden cards keep their positions.
+    const nextOrder = batchOrder.map((id) => visible.has(id) ? reordered.next().value : id);
+    return library.reorderCards(batchId, nextOrder);
   });
   function assertApprovedIpcArtPath(payload) {
     if (!payload || typeof payload !== 'object') return payload;

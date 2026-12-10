@@ -921,10 +921,6 @@ function cardMoreMenu(card, isViewer) {
 function canReorderCardsInCurrentView() {
   if (state.selectionMode) return false;
   if (!state.selectedBatchId || state.selectedBatchId === 'all') return false;
-  if (state.search && state.search.trim()) return false;
-  if (els.filterStyle?.value && els.filterStyle.value !== 'all') return false;
-  if (els.filterStatus?.value && els.filterStatus.value !== 'all') return false;
-  if (els.filterPrintType?.value && els.filterPrintType.value !== 'all') return false;
   if (state.cards.length < 2) return false;
   const batch = state.batches.find((b) => b.id === state.selectedBatchId);
   if (batch && batch.role === 'viewer') return false;
@@ -932,7 +928,7 @@ function canReorderCardsInCurrentView() {
 }
 
 function cardReorderPill(card, canReorder) {
-  const isPreparing = state.preparingPngIds.has(card.id) || state.prewarmingCardId === card.id;
+  const isPreparing = !canReorder && (state.preparingPngIds.has(card.id) || state.prewarmingCardId === card.id);
   const visible = isPreparing || canReorder;
   const cls = isPreparing ? 'drag-png-pill is-preparing' : 'reorder-pill';
   const label = isPreparing ? 'Prepping…' : 'Reorder';
@@ -950,7 +946,7 @@ function updateDragPillStates() {
   const canReorder = canReorderCardsInCurrentView();
   for (const pill of els.cardsGrid.querySelectorAll('[data-reorder-card]')) {
     const id = pill.dataset.reorderCard;
-    const isPreparing = state.preparingPngIds.has(id) || state.prewarmingCardId === id;
+    const isPreparing = !canReorder && (state.preparingPngIds.has(id) || state.prewarmingCardId === id);
     pill.className = isPreparing ? 'drag-png-pill is-preparing' : 'reorder-pill';
     pill.hidden = !isPreparing && !canReorder;
     const span = pill.querySelector('span');
@@ -2023,7 +2019,8 @@ function startCardReorderDrag(startEvent, tile) {
     const cardById = new Map(state.cards.map((c) => [c.id, c]));
     state.cards = finalOrder.map((id) => cardById.get(id)).filter(Boolean);
 
-    const switchedToCustom = els.sortCards.value !== 'custom';
+    const previousSort = els.sortCards.value;
+    const switchedToCustom = previousSort !== 'custom';
     if (switchedToCustom) {
       els.sortCards.value = 'custom';
       renderFilterCount();
@@ -2031,7 +2028,7 @@ function startCardReorderDrag(startEvent, tile) {
     }
 
     try {
-      await api.reorderCards(batchId, finalOrder);
+      await api.reorderCards(batchId, finalOrder, previousSort);
       if (switchedToCustom) {
         showToast('Switched to Custom order', 2400);
       }
