@@ -1219,6 +1219,16 @@ textarea:focus-visible {
   min-width: 0;
 }
 
+.library-main::-webkit-scrollbar { width: 14px; }
+.library-main::-webkit-scrollbar-track { background: var(--bg-input); }
+.library-main::-webkit-scrollbar-thumb {
+  min-height: 32px;
+  border: 3px solid var(--bg-input);
+  background: var(--text-muted);
+}
+.library-main::-webkit-scrollbar-thumb:hover { background: var(--text-secondary); }
+.library-main::-webkit-scrollbar-thumb:active { background: var(--text-primary); }
+
 .library-toolbar {
   position: sticky;
   top: 0;
