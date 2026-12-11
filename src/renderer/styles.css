@@ -1527,7 +1527,8 @@ textarea:focus-visible {
   transition: opacity 150ms var(--ease-smooth), transform 150ms var(--ease-smooth), border-color 140ms var(--ease-smooth), background 140ms var(--ease-smooth), color 140ms var(--ease-smooth);
 }
 
-.reorder-pill,
+.card-tile:hover .reorder-pill,
+.reorder-pill:focus-visible,
 .drag-png-pill.is-preparing {
   opacity: 1;
   transform: translateY(0);
