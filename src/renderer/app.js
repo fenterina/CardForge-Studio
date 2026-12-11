@@ -2703,6 +2703,7 @@ function renderCloudAccountUi(auth) {
     } else {
       els.accountBtnLabel.textContent = 'Sign in';
     }
+    els.btnCloudAccount.title = els.accountBtnLabel.textContent;
   }
   const signedOutView = document.getElementById('account-signed-out-view');
   const signedInView = document.getElementById('account-signed-in-view');
@@ -3296,7 +3297,7 @@ document.getElementById('btn-api-open-folder').addEventListener('click', () => a
 document.getElementById('btn-api-info').addEventListener('click', () => {
   els.infoApiUrl.textContent = state.appInfo?.apiUrl || 'http://127.0.0.1:47821';
   els.infoLibraryDir.textContent = state.appInfo?.libraryDir || '';
-  openModal('modal-api');
+  els.modalApi.showModal();
 });
 
 document.getElementById('btn-pick-art').addEventListener('click', async () => {
@@ -3481,7 +3482,7 @@ document.addEventListener('keydown', (e) => {
     }
     closeBatchMenu();
     closeSpaceMenu();
-    for (const id of ['modal-new-card', 'modal-batch', 'modal-space', 'modal-join-space', 'modal-share-space', 'modal-account', 'modal-api']) {
+    for (const id of ['modal-new-card', 'modal-batch', 'modal-space', 'modal-join-space', 'modal-share-space', 'modal-account']) {
       closeModal(id);
     }
   }
@@ -3645,7 +3646,7 @@ api.onBatchSyncProgress(({ label, destination, current, total, stage }) => {
   });
 });
 
-// Custom window controls
+// App updates
 const updateButton = document.getElementById('btn-update');
 const settingsUpdateButton = document.getElementById('settings-update-action');
 
@@ -3657,8 +3658,8 @@ function renderUpdateState({ phase, version, percent, portable }) {
     'check-failed': ['Check again', 'check', 'Couldn’t reach the update feed. Try again later.'],
     available: portable
       ? ['View update', 'release', `Version ${version} is available on GitHub for the portable edition.`]
-      : ['Update', 'download', `Version ${version} is available to download.`],
-    downloading: [`${percent}%`, '', `Downloading version ${version} · ${percent}%`],
+      : ['Download update', 'download', `Version ${version} is available to download.`],
+    downloading: [`Downloading ${percent}%`, '', `Downloading version ${version} · ${percent}%`],
     'download-failed': ['Retry update', 'download', 'Download failed. Try again when you’re connected.'],
     ready: ['Restart to update', 'install', `Version ${version} is ready. Save your work before restarting.`],
     confirming: ['Restart to update', '', `Version ${version} is ready to install.`],

@@ -20,9 +20,9 @@ A Windows desktop app for creating custom trading cards in CardConjurer, organiz
 
 If you have **v1.0.3 or earlier**, run the latest setup installer once to enable in-app updates. Setup upgrades your existing installation and keeps your library and settings.
 
-Starting with **v1.0.4**, CardForge checks GitHub at startup and every four hours while open. When a newer stable release is available, click **Update** in the title bar to download it. You can continue working during the download. Save any open card, click **Restart to update**, and confirm when you’re ready. To check immediately or see your installed version, open **Settings**.
+Starting with **v1.0.4**, CardForge checks GitHub at startup and every four hours while open. When a newer stable release is available, click **Download update** above your name in the library sidebar. You can continue working during the download. Save any open card, click **Restart to update**, and confirm when you’re ready. To check immediately or see your installed version, open **Settings**.
 
-The portable edition shows **View update** in the title bar. It opens the release page where you can download the newer portable executable. Close the old copy and launch the new one to use the same library.
+The portable edition shows **View update** in the same spot. It opens the release page where you can download the newer portable executable. Close the old copy and launch the new one to use the same library.
 
 ---
 
@@ -40,6 +40,7 @@ The portable edition shows **View update** in the title bar. It opens the releas
 - Use the pencil on a card to edit its library title, customer/order reference, and notes. The library hides CardConjurer title styling such as `{outline20}` and `{fontcolorwhite}` while preserving the printed design.
 - Click the print-type badge at the upper right of a card to choose **H** (Holo), **F/B** (Front and back), or **F** (Front). A checkmark shows the current type. Choose **Unassigned** to clear it.
 - Open **Settings → Choose folder** to set your image download location. CardForge creates three folders there, named `Front`, `Front-Back`, and `Holo`. Your first download also offers this choice. Changing the destination affects future downloads.
+- Drag the library sidebar’s right edge to resize it, or use the button beside **All Works** to collapse and reopen it. CardForge remembers the layout on this device. Open **Settings** beside your account for **Open Library Folder** and **Local API & Agent**.
 - Open **Filter** beside the library search box to choose a frame style, status, and sort order. CardForge remembers these choices across batches and app restarts. **Newest created** is the default, so editing an older card keeps its place. **Reset** restores all styles, all statuses, and newest created first.
 - Click **Select** beside **Filter**, pick cards or click **Select all**, then choose **PNG**, **JPEG**, or **WebP** in the floating bar. **Download** renders each assigned card at full resolution into its matching folder. Unassigned cards stay selected so you can tag them and download again. Repeat downloads get numbered filenames. The online CardConjurer engine is required.
 - Click the **Download PNG** arrow on a card to save its full-resolution image directly to its print-type folder. Choose a print type on the card to enable the arrow. **Export Batch** saves an editable `.cardconjurer` backup.
