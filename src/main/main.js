@@ -1407,6 +1407,7 @@ function registerIpc(updates) {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame ||
         event.senderFrame.url !== workspaceUrl) throw new Error('Updates are available from the workspace.');
     if (action === 'check') await updates.check();
+    if (action === 'online') await updates.checkAutomatically();
     if (action === 'download') await updates.download();
     if (action === 'release' && updates.state.portable && updates.state.phase === 'available') {
       await shell.openExternal(`https://github.com/${updateRepository.owner}/${updateRepository.repo}/releases/tag/v${encodeURIComponent(updates.state.version)}`);
@@ -2736,9 +2737,12 @@ app.whenReady().then(async () => {
     cloudSync?.dispose();
   });
   if (updater) {
-    const firstCheck = setTimeout(() => updates.check(), 4000);
-    const periodicCheck = setInterval(() => updates.check(), 4 * 60 * 60 * 1000);
+    const check = () => updates.checkAutomatically();
+    const firstCheck = setTimeout(check, 4000);
+    const periodicCheck = setInterval(check, 5 * 60 * 1000);
+    powerMonitor.on('resume', check);
     app.once('before-quit', () => {
+      powerMonitor.off('resume', check);
       clearTimeout(firstCheck);
       clearInterval(periodicCheck);
     });

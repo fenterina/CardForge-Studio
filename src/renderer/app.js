@@ -3620,6 +3620,7 @@ window.addEventListener('offline', () => {
 });
 
 window.addEventListener('online', () => {
+  api.updateAction('online').catch(() => {});
   api.cloudSetOnline?.(true).catch(() => {});
   api.cloudSyncNow()
     .then((auth) => {
@@ -3648,6 +3649,7 @@ api.onBatchSyncProgress(({ label, destination, current, total, stage }) => {
 
 // App updates
 const updateButton = document.getElementById('btn-update');
+const titleUpdate = document.getElementById('title-update');
 const settingsUpdateButton = document.getElementById('settings-update-action');
 
 function renderUpdateState({ phase, version, percent, portable }) {
@@ -3669,21 +3671,27 @@ function renderUpdateState({ phase, version, percent, portable }) {
   const control = controls[phase];
   document.getElementById('settings-updates').hidden = !control;
   updateButton.hidden = !version || phase === 'checking' || !control;
+  titleUpdate.hidden = updateButton.hidden;
   if (!control) return;
   const [label, action, description] = control;
-  for (const button of [updateButton, settingsUpdateButton]) {
+  for (const button of [updateButton, settingsUpdateButton, titleUpdate]) {
     button.disabled = !action;
     button.dataset.updateAction = action;
     button.title = description;
   }
   updateButton.querySelector('span').textContent = label;
+  titleUpdate.textContent = {
+    available: 'Update', downloading: percent + '%', ready: 'Restart',
+    'download-failed': 'Retry', 'install-failed': 'Retry',
+  }[phase] || label;
+  titleUpdate.setAttribute('aria-label', label + '. ' + description);
   updateButton.setAttribute('aria-label', `${label}. ${description}`);
   settingsUpdateButton.textContent = label;
   document.getElementById('update-status').textContent = description;
 }
 
 api.onUpdateState(renderUpdateState);
-for (const button of [updateButton, settingsUpdateButton]) {
+for (const button of [updateButton, settingsUpdateButton, titleUpdate]) {
   button.addEventListener('click', async () => {
     try {
       await api.updateAction(button.dataset.updateAction);

@@ -20,7 +20,7 @@ A Windows desktop app for creating custom trading cards in CardConjurer, organiz
 
 If you have **v1.0.3 or earlier**, run the latest setup installer once to enable in-app updates. Setup upgrades your existing installation and keeps your library and settings.
 
-Starting with **v1.0.4**, CardForge checks GitHub at startup and every four hours while open. When a newer stable release is available, click **Download update** above your name in the library sidebar. You can continue working during the download. Save any open card, click **Restart to update**, and confirm when you’re ready. To check immediately or see your installed version, open **Settings**.
+Starting with **v1.3.14**, CardForge checks GitHub at startup, every five minutes, on wake, and when your connection returns. Click **Update** in the title bar or **Download update** in the library sidebar. You can continue working during the download. Save any open card, click **Restart to update**, and confirm when you’re ready. To check immediately or see your installed version, open **Settings**.
 
 The portable edition shows **View update** in the same spot. It opens the release page where you can download the newer portable executable. Close the old copy and launch the new one to use the same library.
 

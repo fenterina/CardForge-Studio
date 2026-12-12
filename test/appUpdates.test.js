@@ -71,3 +71,14 @@ test('portable users get release notifications and current or development builds
   await dev.check();
   assert.equal(dev.state.phase, 'disabled');
 });
+test('automatic checks recover from offline and keep an available update visible', async () => {
+  const { updates, engine } = fixture();
+  const check = engine.checkForUpdates;
+  engine.checkForUpdates = async () => { throw new Error('offline'); };
+  await updates.checkAutomatically();
+  engine.checkForUpdates = check;
+  await updates.checkAutomatically();
+  engine.checkForUpdates = () => assert.fail('already offered');
+  await updates.checkAutomatically();
+  assert.equal(updates.state.phase, 'available');
+});

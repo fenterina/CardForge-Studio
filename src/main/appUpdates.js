@@ -27,6 +27,10 @@ class AppUpdates {
     this.onChange(this.state);
   }
 
+  checkAutomatically() {
+    if (['idle', 'current', 'check-failed'].includes(this.state.phase)) return this.check();
+  }
+
   async check() {
     if (!['idle', 'current', 'check-failed', 'available', 'download-failed'].includes(this.state.phase)) return;
     this.set('checking');
