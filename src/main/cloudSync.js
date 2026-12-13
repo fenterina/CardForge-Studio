@@ -98,6 +98,41 @@ function dataUrlToBuffer(dataUrl, { validateMagic = true } = {}) {
   return { buffer: Buffer.from(match[2], 'base64'), ext, contentType };
 }
 
+const ART_COMPRESS_MIN_BYTES = 300 * 1024;
+const ART_JPEG_QUALITY = 92;
+
+function hasBitmapAlphaTransparency(bitmap) {
+  if (!bitmap || bitmap.length < 4) return true;
+  for (let i = 3; i < bitmap.length; i += 4) {
+    if (bitmap[i] < 255) return true;
+  }
+  return false;
+}
+
+function compressArtBuffer(buffer, contentType, nativeImage, extHint = '.png') {
+  const ct = String(contentType || MIME_BY_EXT[String(extHint || '').toLowerCase()] || 'image/png').toLowerCase();
+  const fallbackExt = /^\.[a-z0-9]{1,8}$/i.test(String(extHint || ''))
+    ? String(extHint).toLowerCase()
+    : (ct === 'image/jpeg' ? '.jpg' : ct === 'image/webp' ? '.webp' : ct === 'image/gif' ? '.gif' : '.png');
+
+  if (nativeImage && ct === 'image/png' && buffer?.length > ART_COMPRESS_MIN_BYTES) {
+    try {
+      const img = nativeImage.createFromBuffer(buffer);
+      if (img && !img.isEmpty() && typeof img.toBitmap === 'function' && typeof img.toJPEG === 'function') {
+        const bitmap = img.toBitmap();
+        if (!hasBitmapAlphaTransparency(bitmap)) {
+          const jpg = img.toJPEG(ART_JPEG_QUALITY);
+          if (jpg && jpg.length > 0 && jpg.length < buffer.length * 0.85) {
+            return { buffer: jpg, ext: '.jpg', contentType: 'image/jpeg' };
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return { buffer, ext: fallbackExt, contentType: ct };
+}
+
 function compressThumbBuffer(buffer, contentType, nativeImage) {
   if (nativeImage && buffer?.length > 48 * 1024) {
     try {
@@ -238,6 +273,8 @@ class CloudSyncService {
     this.changeDebounceTimer = null;
     this.autoSyncTimer = null;
     this.reconnectTimer = null;
+    this.orphanCleanupTimer = null;
+    this.orphanCleanupRan = false;
     this.initInFlight = null;
     this.syncInFlight = null;
     this.lastSyncedAt = 0;
@@ -463,6 +500,7 @@ class CloudSyncService {
         await this.refreshAll();
         this.syncSubscriptions();
         this.startAutoSync();
+        this.scheduleOrphanCleanup();
         this.onAuthChanged(this.getAuthState());
         this.emitLibraryChanged();
       } catch {
@@ -706,6 +744,9 @@ class CloudSyncService {
     this.stopAutoSync();
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
+    clearTimeout(this.orphanCleanupTimer);
+    this.orphanCleanupTimer = null;
+    this.orphanCleanupRan = false;
     await this.teardownSubscriptions();
     try {
       await this.supabase.auth.signOut();
@@ -868,9 +909,63 @@ class CloudSyncService {
     this.stopAutoSync();
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
+    clearTimeout(this.orphanCleanupTimer);
+    this.orphanCleanupTimer = null;
     clearTimeout(this.changeDebounceTimer);
     this.changeDebounceTimer = null;
     this.teardownSubscriptions().catch(() => {});
+  }
+
+  scheduleOrphanCleanup(delayMs = 10000) {
+    if (this.disposed || this.orphanCleanupRan || this.orphanCleanupTimer || this.getR2WorkerUrl()) return;
+    if (!this.user || !this.supabase || typeof this.supabase.rpc !== 'function') return;
+    this.orphanCleanupTimer = setTimeout(() => {
+      this.orphanCleanupTimer = null;
+      if (this.disposed || this.orphanCleanupRan || !this.user) return;
+      this.orphanCleanupRan = true;
+      this.cleanupOrphanedOwnedSpaces().catch(() => {});
+    }, delayMs);
+    if (typeof this.orphanCleanupTimer.unref === 'function') this.orphanCleanupTimer.unref();
+  }
+
+  async cleanupOrphanedOwnedSpaces() {
+    if (this.disposed || !this.user || this.getR2WorkerUrl()) return { deletedKeys: [], failedKeys: [] };
+    const deletedKeys = [];
+    const failedKeys = [];
+    for (const space of this.spaces.values()) {
+      if (space.role !== 'owner' && space.ownerId !== this.user.id) continue;
+      const res = await this.cleanupOrphanedSpaceStorage(space.id);
+      deletedKeys.push(...res.deletedKeys);
+      failedKeys.push(...res.failedKeys);
+    }
+    return { deletedKeys, failedKeys };
+  }
+
+  async cleanupOrphanedSpaceStorage(spaceId) {
+    if (!this.user || this.getR2WorkerUrl() || !this.canEditSpace(spaceId)) {
+      return { deletedKeys: [], failedKeys: [] };
+    }
+    if (!this.supabase || typeof this.supabase.rpc !== 'function') {
+      return { deletedKeys: [], failedKeys: [] };
+    }
+    try {
+      const { data, error } = await this.supabase.rpc('list_orphaned_space_media', { p_space_id: spaceId });
+      if (error || !Array.isArray(data) || !data.length) {
+        return { deletedKeys: [], failedKeys: [] };
+      }
+      const expectedPrefix = `spaces/${spaceId}/`;
+      const validKeys = data.filter((k) => (
+        typeof k === 'string'
+        && (k.startsWith(`${expectedPrefix}art/`) || k.startsWith(`${expectedPrefix}thumbs/`))
+        && !k.includes('..')
+        && !k.includes('\\')
+        && !k.includes('\0')
+      ));
+      if (!validKeys.length) return { deletedKeys: [], failedKeys: [] };
+      return this.deleteRemoteMediaBatch(validKeys);
+    } catch {
+      return { deletedKeys: [], failedKeys: [] };
+    }
   }
 
   async fetchAllRows(buildQuery, pageSize = 1000) {
@@ -1306,6 +1401,13 @@ class CloudSyncService {
     }
     this.writeCacheFile(objectKey, buffer);
     return objectKey;
+  }
+
+  async uploadArt(spaceId, titleHint, buffer, contentType, extHint = '.png') {
+    const prepared = compressArtBuffer(buffer, contentType, this.nativeImage, extHint);
+    const artKey = makeCloudArtKey(spaceId, titleHint, prepared.ext);
+    await this.uploadMedia(artKey, prepared.buffer, prepared.contentType);
+    return artKey;
   }
 
   async offloadEmbeddedCardMedia(spaceId, titleHint, cardData, uploadedKeys = null) {
@@ -2135,14 +2237,12 @@ class CloudSyncService {
           if (item.artFile && fs.existsSync(this.store.artFilePath(item.artFile))) {
             const abs = this.store.artFilePath(item.artFile);
             const ext = path.extname(item.artFile).toLowerCase() || '.png';
-            artKey = makeCloudArtKey(targetSpaceId, item.displayTitle || item.title, ext);
-            await this.uploadMedia(artKey, fs.readFileSync(abs), MIME_BY_EXT[ext] || 'image/png');
+            artKey = await this.uploadArt(targetSpaceId, item.displayTitle || item.title, fs.readFileSync(abs), MIME_BY_EXT[ext] || 'image/png', ext);
             cardData.artSource = `cloud-art://${artKey}`;
           } else if (typeof cardData.artSource === 'string' && cardData.artSource.startsWith('data:image/')) {
             const decoded = dataUrlToBuffer(cardData.artSource);
             if (decoded) {
-              artKey = makeCloudArtKey(targetSpaceId, item.displayTitle || item.title, decoded.ext);
-              await this.uploadMedia(artKey, decoded.buffer, decoded.contentType);
+              artKey = await this.uploadArt(targetSpaceId, item.displayTitle || item.title, decoded.buffer, decoded.contentType, decoded.ext);
               cardData.artSource = `cloud-art://${artKey}`;
             }
           }
@@ -2239,14 +2339,12 @@ class CloudSyncService {
           if (item.artFile && fs.existsSync(this.store.artFilePath(item.artFile))) {
             const abs = this.store.artFilePath(item.artFile);
             const ext = path.extname(item.artFile).toLowerCase() || '.png';
-            artKey = makeCloudArtKey(targetSpaceId, item.displayTitle || item.title, ext);
-            await this.uploadMedia(artKey, fs.readFileSync(abs), MIME_BY_EXT[ext] || 'image/png');
+            artKey = await this.uploadArt(targetSpaceId, item.displayTitle || item.title, fs.readFileSync(abs), MIME_BY_EXT[ext] || 'image/png', ext);
             cardData.artSource = `cloud-art://${artKey}`;
           } else if (typeof cardData.artSource === 'string' && cardData.artSource.startsWith('data:image/')) {
             const decoded = dataUrlToBuffer(cardData.artSource);
             if (decoded) {
-              artKey = makeCloudArtKey(targetSpaceId, item.displayTitle || item.title, decoded.ext);
-              await this.uploadMedia(artKey, decoded.buffer, decoded.contentType);
+              artKey = await this.uploadArt(targetSpaceId, item.displayTitle || item.title, decoded.buffer, decoded.contentType, decoded.ext);
               cardData.artSource = `cloud-art://${artKey}`;
             }
           }
@@ -2432,13 +2530,11 @@ class CloudSyncService {
 
     if (spec.artPath && fs.existsSync(spec.artPath)) {
       const { buffer, ext, contentType } = readValidatedImageFile(spec.artPath);
-      artKey = makeCloudArtKey(spaceId, spec.title || 'art', ext);
-      await this.uploadMedia(artKey, buffer, contentType);
+      artKey = await this.uploadArt(spaceId, spec.title || 'art', buffer, contentType, ext);
     } else if (spec.artDataUrl) {
       const decoded = dataUrlToBuffer(spec.artDataUrl);
       if (!decoded) throw new Error('Artwork must be a valid PNG, JPEG, WebP, or GIF image.');
-      artKey = makeCloudArtKey(spaceId, spec.title || 'art', decoded.ext);
-      await this.uploadMedia(artKey, decoded.buffer, decoded.contentType);
+      artKey = await this.uploadArt(spaceId, spec.title || 'art', decoded.buffer, decoded.contentType, decoded.ext);
     }
 
     let cardData;
@@ -2450,8 +2546,7 @@ class CloudSyncService {
       } else if (typeof cardData.artSource === 'string' && cardData.artSource.startsWith('data:image/')) {
         const decoded = dataUrlToBuffer(cardData.artSource);
         if (decoded) {
-          artKey = makeCloudArtKey(spaceId, spec.title || 'art', decoded.ext);
-          await this.uploadMedia(artKey, decoded.buffer, decoded.contentType);
+          artKey = await this.uploadArt(spaceId, spec.title || 'art', decoded.buffer, decoded.contentType, decoded.ext);
           cardData.artSource = `cloud-art://${artKey}`;
         }
       }
@@ -2580,8 +2675,7 @@ class CloudSyncService {
     try {
       if (patch.artPath && fs.existsSync(patch.artPath)) {
         const { buffer, ext, contentType } = readValidatedImageFile(patch.artPath);
-        nextArtKey = makeCloudArtKey(spaceId, patch.title || existing.title, ext);
-        await this.uploadMedia(nextArtKey, buffer, contentType);
+        nextArtKey = await this.uploadArt(spaceId, patch.title || existing.title, buffer, contentType, ext);
         uploadedKeys.push(nextArtKey);
         dbPatch.art_key = nextArtKey;
       }
@@ -2592,8 +2686,7 @@ class CloudSyncService {
         if (typeof dataCopy.artSource === 'string' && dataCopy.artSource.startsWith('data:image/')) {
           const decoded = dataUrlToBuffer(dataCopy.artSource);
           if (decoded) {
-            nextArtKey = makeCloudArtKey(spaceId, patch.title || existing.title, decoded.ext);
-            await this.uploadMedia(nextArtKey, decoded.buffer, decoded.contentType);
+            nextArtKey = await this.uploadArt(spaceId, patch.title || existing.title, decoded.buffer, decoded.contentType, decoded.ext);
             uploadedKeys.push(nextArtKey);
             dbPatch.art_key = nextArtKey;
             dataCopy.artSource = `cloud-art://${nextArtKey}`;
@@ -2786,8 +2879,7 @@ class CloudSyncService {
           if (src.artKey) {
             const artAbs = await this.ensureMediaCached(src.artKey);
             const ext = path.extname(artAbs).toLowerCase() || '.png';
-            nextArtKey = makeCloudArtKey(target.spaceId, src.displayTitle || src.title, ext);
-            await this.uploadMedia(nextArtKey, fs.readFileSync(artAbs), MIME_BY_EXT[ext] || 'image/png');
+            nextArtKey = await this.uploadArt(target.spaceId, src.displayTitle || src.title, fs.readFileSync(artAbs), MIME_BY_EXT[ext] || 'image/png', ext);
             uploadedDestKeys.push(nextArtKey);
             cardData.artSource = `cloud-art://${nextArtKey}`;
           }
@@ -2887,4 +2979,4 @@ class CloudSyncService {
   }
 }
 
-module.exports = { CloudSyncService, CARD_META_COLUMNS, normalizeR2Url, parseCloudMediaKey, compressThumbBuffer, isAuthRejectionError, safeStorageFileName, makeCloudArtKey };
+module.exports = { CloudSyncService, CARD_META_COLUMNS, normalizeR2Url, parseCloudMediaKey, compressArtBuffer, hasBitmapAlphaTransparency, compressThumbBuffer, isAuthRejectionError, safeStorageFileName, makeCloudArtKey };

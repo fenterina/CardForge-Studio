@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { LibraryStore, DEFAULT_LOCAL_SPACE_ID } = require('../src/main/libraryStore');
-const { CloudSyncService, CARD_META_COLUMNS, normalizeR2Url, isAuthRejectionError, safeStorageFileName, makeCloudArtKey } = require('../src/main/cloudSync');
+const { CloudSyncService, CARD_META_COLUMNS, normalizeR2Url, isAuthRejectionError, safeStorageFileName, makeCloudArtKey, compressArtBuffer, hasBitmapAlphaTransparency } = require('../src/main/cloudSync');
 
 function tempStore(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-spaces-'));
@@ -744,4 +744,107 @@ test('offloadEmbeddedCardMedia extracts large base64 frame images and ensureMedi
   const cachedPath = await mgr.ensureMediaCached(key);
   assert.equal(supabaseFallbackCalls, 1);
   assert.deepEqual(fs.readFileSync(cachedPath), fallbackBytes);
+});
+
+test('compressArtBuffer converts large opaque PNGs to 92% JPEG while preserving transparent and small PNGs', () => {
+  // Alpha detection helper
+  const opaqueBitmap = Buffer.from([10, 20, 30, 255, 40, 50, 60, 255]);
+  const transparentBitmap = Buffer.from([10, 20, 30, 255, 40, 50, 60, 128]);
+  assert.equal(hasBitmapAlphaTransparency(opaqueBitmap), false);
+  assert.equal(hasBitmapAlphaTransparency(transparentBitmap), true);
+
+  const bigPng = Buffer.alloc(600 * 1024, 0x11);
+  const smallPng = Buffer.alloc(100 * 1024, 0x22);
+  const fakeJpg = Buffer.alloc(120 * 1024, 0x33);
+  let lastQuality = null;
+
+  const makeMockNativeImage = (bitmap, jpgOut = fakeJpg) => ({
+    createFromBuffer: () => ({
+      isEmpty: () => false,
+      toBitmap: () => bitmap,
+      toJPEG: (q) => {
+        lastQuality = q;
+        return jpgOut;
+      },
+    }),
+  });
+
+  // 1. Large opaque PNG -> 92% JPEG
+  const compressed = compressArtBuffer(bigPng, 'image/png', makeMockNativeImage(opaqueBitmap), '.png');
+  assert.equal(compressed.ext, '.jpg');
+  assert.equal(compressed.contentType, 'image/jpeg');
+  assert.equal(compressed.buffer, fakeJpg);
+  assert.equal(lastQuality, 92);
+
+  // 2. Large PNG with transparent pixel -> stays PNG
+  const keptTransparent = compressArtBuffer(bigPng, 'image/png', makeMockNativeImage(transparentBitmap), '.png');
+  assert.equal(keptTransparent.ext, '.png');
+  assert.equal(keptTransparent.contentType, 'image/png');
+  assert.equal(keptTransparent.buffer, bigPng);
+
+  // 3. Small PNG (<= 300 KB) -> stays PNG untouched
+  const keptSmall = compressArtBuffer(smallPng, 'image/png', makeMockNativeImage(opaqueBitmap), '.png');
+  assert.equal(keptSmall.ext, '.png');
+  assert.equal(keptSmall.buffer, smallPng);
+
+  // 4. Existing JPEG -> stays JPEG untouched
+  const keptJpg = compressArtBuffer(bigPng, 'image/jpeg', makeMockNativeImage(opaqueBitmap), '.jpg');
+  assert.equal(keptJpg.ext, '.jpg');
+  assert.equal(keptJpg.buffer, bigPng);
+
+  // 5. If JPEG is not at least 15% smaller -> keeps original PNG
+  const barelySmallerJpg = Buffer.alloc(580 * 1024, 0x44);
+  const keptOriginal = compressArtBuffer(bigPng, 'image/png', makeMockNativeImage(opaqueBitmap, barelySmallerJpg), '.png');
+  assert.equal(keptOriginal.ext, '.png');
+  assert.equal(keptOriginal.buffer, bigPng);
+});
+
+test('cleanupOrphanedSpaceStorage removes only validated orphan keys for the target space via Supabase Storage API', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-orphans-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mgr = new CloudSyncService({ rootDir: dir, autoSyncIntervalMs: 0 });
+  t.after(() => mgr.dispose());
+  mgr.user = { id: 'u1', email: 'owner@example.com' };
+  mgr.spaces.set('f21a92c4-899f-40f6-b512-6b857ff43f3a', {
+    id: 'f21a92c4-899f-40f6-b512-6b857ff43f3a',
+    name: 'YVOC',
+    kind: 'cloud',
+    role: 'owner',
+    ownerId: 'u1',
+  });
+
+  const removedBatches = [];
+  mgr.supabase = {
+    rpc: async (fn, params) => {
+      assert.equal(fn, 'list_orphaned_space_media');
+      assert.equal(params.p_space_id, 'f21a92c4-899f-40f6-b512-6b857ff43f3a');
+      return {
+        data: [
+          'spaces/f21a92c4-899f-40f6-b512-6b857ff43f3a/art/old-orphan-123456.png',
+          'spaces/f21a92c4-899f-40f6-b512-6b857ff43f3a/art/Beth-&-Ayden,-Vowkeepers-d24b8c.png',
+          'spaces/other-space/art/should-be-ignored.png',
+          'spaces/f21a92c4-899f-40f6-b512-6b857ff43f3a/thumbs/ccard_old.jpg',
+        ],
+        error: null,
+      };
+    },
+    storage: {
+      from: () => ({
+        remove: async (keys) => {
+          removedBatches.push(keys);
+          return { data: keys, error: null };
+        },
+      }),
+    },
+  };
+
+  const res = await mgr.cleanupOrphanedOwnedSpaces();
+  assert.deepEqual(res.failedKeys, []);
+  assert.deepEqual(res.deletedKeys, [
+    'spaces/f21a92c4-899f-40f6-b512-6b857ff43f3a/art/old-orphan-123456.png',
+    'spaces/f21a92c4-899f-40f6-b512-6b857ff43f3a/art/Beth-&-Ayden,-Vowkeepers-d24b8c.png',
+    'spaces/f21a92c4-899f-40f6-b512-6b857ff43f3a/thumbs/ccard_old.jpg',
+  ]);
+  assert.equal(removedBatches.length, 1);
 });
