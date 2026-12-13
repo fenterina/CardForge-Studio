@@ -114,7 +114,32 @@ function compressThumbBuffer(buffer, contentType, nativeImage) {
   return { buffer, ext, contentType: contentType || 'image/png' };
 }
 
-function mapCardRow(row) {
+const CARD_META_COLUMNS = [
+  'id',
+  'space_id',
+  'batch_id',
+  'print_type',
+  'title',
+  'library_title',
+  'card_type',
+  'mana',
+  'pt',
+  'style',
+  'colors',
+  'status',
+  'customer',
+  'notes',
+  'art_key',
+  'thumb_key',
+  'revision',
+  'updated_by',
+  'created_at',
+  'updated_at',
+].join(', ');
+
+const INLINE_MEDIA_OFFLOAD_MIN_BYTES = 16 * 1024;
+
+function mapCardRow(row, prevCardData = null) {
   return {
     id: row.id,
     kind: 'cloud',
@@ -135,7 +160,7 @@ function mapCardRow(row) {
     artKey: row.art_key || null,
     thumbKey: row.thumb_key || null,
     hasThumb: Boolean(row.thumb_key),
-    cardData: row.card_data || null,
+    cardData: row.card_data !== undefined ? (row.card_data || null) : prevCardData,
     revision: Number(row.revision) || 1,
     updatedBy: row.updated_by || null,
     createdAt: row.created_at,
@@ -159,13 +184,13 @@ function isAuthRejectionError(error) {
 }
 
 class CloudSyncService {
-  constructor({ rootDir, store, safeStorage = null, nativeImage = null, appVersion = null, autoSyncIntervalMs = 60000, onLibraryChanged = () => {}, onAuthChanged = () => {}, onPresenceChanged = () => {}, onCardsDeleted = () => {}, onCloudSnapshotSynced = () => {} }) {
+  constructor({ rootDir, store, safeStorage = null, nativeImage = null, appVersion = null, autoSyncIntervalMs = 300000, onLibraryChanged = () => {}, onAuthChanged = () => {}, onPresenceChanged = () => {}, onCardsDeleted = () => {}, onCloudSnapshotSynced = () => {} }) {
     this.rootDir = rootDir;
     this.store = store;
     this.safeStorage = safeStorage;
     this.nativeImage = nativeImage;
     this.appVersion = appVersion ? String(appVersion).trim() : null;
-    this.autoSyncIntervalMs = Number(autoSyncIntervalMs) >= 0 ? Number(autoSyncIntervalMs) : 60000;
+    this.autoSyncIntervalMs = Number(autoSyncIntervalMs) >= 0 ? Number(autoSyncIntervalMs) : 300000;
     this.onLibraryChanged = onLibraryChanged;
     this.onAuthChanged = onAuthChanged;
     this.onPresenceChanged = onPresenceChanged;
@@ -209,6 +234,7 @@ class CloudSyncService {
     this.activeEditingSpaceId = null;
 
     this.inflightDownloads = new Map();
+    this.inflightCardData = new Map();
     this.changeDebounceTimer = null;
     this.autoSyncTimer = null;
     this.reconnectTimer = null;
@@ -696,6 +722,7 @@ class CloudSyncService {
     this.cards.clear();
     this.presenceBySpace.clear();
     this.inflightDownloads.clear();
+    this.inflightCardData.clear();
     this.clearPersistedSession();
     this.clearCachedSnapshot();
     this.clearUserMediaCache(prevUserId);
@@ -885,7 +912,7 @@ class CloudSyncService {
         return withOrder(q, 'id', { ascending: true });
       }),
       this.fetchAllRows(() => {
-        const q = this.supabase.from('cards').select('*').order('updated_at', { ascending: false });
+        const q = this.supabase.from('cards').select(CARD_META_COLUMNS).order('updated_at', { ascending: false });
         return withOrder(q, 'id', { ascending: true });
       }),
     ]);
@@ -924,11 +951,17 @@ class CloudSyncService {
       });
     }
 
-    const prevCards = [...this.cards.values()];
+    const prevCardMap = new Map(this.cards);
+    const prevCards = [...prevCardMap.values()];
     this.cards.clear();
     for (const row of cardsData || []) {
       if (!this.batches.has(row.batch_id)) continue;
-      this.cards.set(row.id, mapCardRow(row));
+      const prev = prevCardMap.get(row.id);
+      const nextRev = Number(row.revision) || 1;
+      const keepCardData = prev && prev.cardData && prev.revision === nextRev && prev.updatedAt === row.updated_at
+        ? prev.cardData
+        : null;
+      this.cards.set(row.id, mapCardRow(row, keepCardData));
     }
 
     const removedOrReplaced = [];
@@ -1204,8 +1237,12 @@ class CloudSyncService {
         try { this.onCardsDeleted([id]); } catch {}
       }
     } else if (payload.new) {
-      const mapped = mapCardRow(payload.new);
-      const prev = this.cards.get(mapped.id);
+      const prev = this.cards.get(payload.new.id);
+      const nextRev = Number(payload.new.revision) || 1;
+      const keepCardData = prev && prev.cardData && prev.revision === nextRev && prev.updatedAt === payload.new.updated_at
+        ? prev.cardData
+        : null;
+      const mapped = mapCardRow(payload.new, keepCardData);
       this.cards.set(mapped.id, mapped);
       if (prev && ((prev.artKey && prev.artKey !== mapped.artKey) || (prev.thumbKey && prev.thumbKey !== mapped.thumbKey))) {
         this.cleanupCachedMedia([{
@@ -1248,7 +1285,8 @@ class CloudSyncService {
     const r2Url = this.getR2WorkerUrl();
     if (r2Url) {
       const token = await this.getAccessToken();
-      const res = await fetch(`${r2Url}/media/${objectKey}`, {
+      const encoded = objectKey.split('/').map(encodeURIComponent).join('/');
+      const res = await fetch(`${r2Url}/media/${encoded}`, {
         method: 'PUT',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -1268,6 +1306,85 @@ class CloudSyncService {
     }
     this.writeCacheFile(objectKey, buffer);
     return objectKey;
+  }
+
+  async offloadEmbeddedCardMedia(spaceId, titleHint, cardData, uploadedKeys = null) {
+    if (!cardData || typeof cardData !== 'object' || !Array.isArray(cardData.frames)) return cardData;
+    for (let i = 0; i < cardData.frames.length; i += 1) {
+      const frame = cardData.frames[i];
+      if (!frame || typeof frame.src !== 'string') continue;
+      if (frame.src.startsWith('data:image/') && frame.src.length >= INLINE_MEDIA_OFFLOAD_MIN_BYTES) {
+        const decoded = dataUrlToBuffer(frame.src);
+        if (decoded) {
+          const frameKey = makeCloudArtKey(spaceId, `${titleHint || 'card'}-frame-${i + 1}`, decoded.ext);
+          await this.uploadMedia(frameKey, decoded.buffer, decoded.contentType);
+          if (Array.isArray(uploadedKeys)) uploadedKeys.push(frameKey);
+          frame.src = `cloud-art://${frameKey}`;
+        }
+      } else if (frame.src.includes('/cloud-media/')) {
+        const keyPart = decodeURIComponent(frame.src.split('/cloud-media/')[1].split('?')[0]);
+        const parsedKey = parseCloudMediaKey(keyPart);
+        frame.src = `cloud-art://${parsedKey.key}`;
+      }
+    }
+    return cardData;
+  }
+
+  async ensureCardData(cardId) {
+    const card = this.cards.get(cardId);
+    if (!card) return null;
+    if (card.cardData && typeof card.cardData === 'object') return card.cardData;
+    if (!this.supabase || typeof this.supabase.from !== 'function') return card.cardData || null;
+
+    const inflightKey = `${cardId}:${card.revision || 1}`;
+    if (this.inflightCardData.has(inflightKey)) {
+      return this.inflightCardData.get(inflightKey);
+    }
+
+    const promise = (async () => {
+      const q = this.supabase.from('cards').select('id, card_data, revision').eq('id', cardId);
+      const res = typeof q?.maybeSingle === 'function'
+        ? await q.maybeSingle()
+        : (typeof q?.single === 'function' ? await q.single() : await q);
+      if (res?.error) throw new Error(res.error.message);
+      const row = Array.isArray(res?.data) ? res.data[0] : res?.data;
+      const loaded = row?.card_data || null;
+      const latest = this.cards.get(cardId);
+      if (latest && loaded && (!row?.revision || Number(row.revision) === latest.revision)) {
+        latest.cardData = loaded;
+      }
+      return loaded;
+    })();
+
+    this.inflightCardData.set(inflightKey, promise);
+    try {
+      return await promise;
+    } finally {
+      this.inflightCardData.delete(inflightKey);
+    }
+  }
+
+  async ensureCardDataBatch(cardIds = []) {
+    const missing = [...new Set(cardIds)].filter((id) => {
+      const c = this.cards.get(id);
+      return c && !c.cardData;
+    });
+    if (!missing.length || !this.supabase || typeof this.supabase.from !== 'function') return;
+
+    const chunkSize = 50;
+    for (let i = 0; i < missing.length; i += chunkSize) {
+      const chunk = missing.slice(i, i + chunkSize);
+      const q = this.supabase.from('cards').select('id, card_data, revision');
+      if (!q || typeof q.in !== 'function') continue;
+      const { data, error } = await q.in('id', chunk);
+      if (error) throw new Error(error.message);
+      for (const row of data || []) {
+        const card = this.cards.get(row.id);
+        if (card && row.card_data) {
+          card.cardData = row.card_data;
+        }
+      }
+    }
   }
 
   async ensureMediaCached(objectKey) {
@@ -1297,11 +1414,22 @@ class CloudSyncService {
       const r2Url = this.getR2WorkerUrl();
       if (r2Url) {
         const token = await this.getAccessToken();
-        const res = await fetch(`${r2Url}/media/${parsed.key}`, {
+        const encoded = parsed.key.split('/').map(encodeURIComponent).join('/');
+        const res = await fetch(`${r2Url}/media/${encoded}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (!res.ok) throw new Error(`Cloudflare R2 download failed (${res.status})`);
-        buffer = Buffer.from(await res.arrayBuffer());
+        if (res.ok) {
+          buffer = Buffer.from(await res.arrayBuffer());
+        } else if (res.status === 404 && this.supabase?.storage) {
+          // Graceful fallback during R2 migration or if a teammate on an older app version uploaded to Supabase Storage
+          const { data, error } = await this.supabase.storage
+            .from(CLOUD_CONFIG.storageBucket)
+            .download(parsed.key);
+          if (error || !data) throw new Error(`Cloudflare R2 download failed (${res.status})`);
+          buffer = Buffer.from(await data.arrayBuffer());
+        } else {
+          throw new Error(`Cloudflare R2 download failed (${res.status})`);
+        }
       } else {
         const { data, error } = await this.supabase.storage
           .from(CLOUD_CONFIG.storageBucket)
@@ -1911,6 +2039,7 @@ class CloudSyncService {
     }
     // Re-upload/copy media keys under the new space prefix so target space members can read them via RLS
     const batchCards = [...this.cards.values()].filter((c) => c.batchId === batchId);
+    await this.ensureCardDataBatch(batchCards.filter((c) => c.artKey).map((c) => c.id));
     const oldMediaKeys = [];
     const total = batchCards.length;
     let completed = 0;
@@ -2018,6 +2147,8 @@ class CloudSyncService {
             }
           }
 
+          await this.offloadEmbeddedCardMedia(targetSpaceId, item.displayTitle || item.title, cardData);
+
           // Upload compressed thumbnail
           if (item.hasThumb && fs.existsSync(this.store.thumbFilePath(item.id))) {
             const rawThumb = fs.readFileSync(this.store.thumbFilePath(item.id));
@@ -2120,6 +2251,8 @@ class CloudSyncService {
             }
           }
 
+          await this.offloadEmbeddedCardMedia(targetSpaceId, item.displayTitle || item.title, cardData);
+
           const thumbAbs = (item.thumbFile && this.store.safeThumbPath(item.thumbFile)) || this.store.thumbFilePath(item.id);
           if (item.hasThumb && thumbAbs && fs.existsSync(thumbAbs)) {
             const rawThumb = fs.readFileSync(thumbAbs);
@@ -2177,6 +2310,7 @@ class CloudSyncService {
   }
 
   async downloadCardsForLocalCopy(cardIds) {
+    await this.ensureCardDataBatch(cardIds);
     const items = [];
     for (const id of cardIds) {
       const card = this.cards.get(id);
@@ -2232,6 +2366,7 @@ class CloudSyncService {
     const batchCards = [...this.cards.values()]
       .filter((c) => c.batchId === batchId)
       .sort((a, b) => timeOf(b.createdAt || b.updatedAt) - timeOf(a.createdAt || a.updatedAt));
+    await this.ensureCardDataBatch(batchCards.map((c) => c.id));
     const total = batchCards.length;
     let completed = 0;
     onProgress(0, total, 'Downloading cards…');
@@ -2320,6 +2455,7 @@ class CloudSyncService {
           cardData.artSource = `cloud-art://${artKey}`;
         }
       }
+      await this.offloadEmbeddedCardMedia(spaceId, spec.title || 'card', cardData);
     } else {
       cardData = buildCardData({
         ...spec,
@@ -2373,11 +2509,20 @@ class CloudSyncService {
   async getCard(cardId) {
     const cached = this.cards.get(cardId);
     if (!cached) return null;
+    const rawCardData = await this.ensureCardData(cardId);
     if (cached.artKey) {
       try { await this.ensureMediaCached(cached.artKey); } catch {}
     }
-    const cardData = cached.cardData ? JSON.parse(JSON.stringify(cached.cardData)) : null;
+    const cardData = rawCardData ? JSON.parse(JSON.stringify(rawCardData)) : null;
     if (cardData) {
+      if (Array.isArray(cardData.frames)) {
+        for (const frame of cardData.frames) {
+          if (typeof frame?.src === 'string' && frame.src.startsWith('cloud-art://')) {
+            const key = frame.src.slice('cloud-art://'.length);
+            try { await this.ensureMediaCached(key); } catch {}
+          }
+        }
+      }
       syncNicknameLayout(cardData.text);
       alignFrameLayout(cardData);
     }
@@ -2460,6 +2605,7 @@ class CloudSyncService {
           dbPatch.art_key = parsedKey.key;
           dataCopy.artSource = `cloud-art://${parsedKey.key}`;
         }
+        await this.offloadEmbeddedCardMedia(spaceId, patch.title || existing.title, dataCopy, uploadedKeys);
         dbPatch.card_data = dataCopy;
         if (!patch.title && dataCopy.text?.title?.text) {
           dbPatch.title = dataCopy.text.title.text.trim() || existing.title;
@@ -2503,7 +2649,7 @@ class CloudSyncService {
         updateChain = updateChain.eq('revision', expectedRevNum);
       }
 
-      const selected = updateChain.select('*');
+      const selected = updateChain.select(CARD_META_COLUMNS);
       const { data, error } = (hasExpectedRevision && !force && typeof selected.maybeSingle === 'function')
         ? await selected.maybeSingle()
         : await selected.single();
@@ -2525,7 +2671,8 @@ class CloudSyncService {
 
       const prevArtKey = existing.artKey;
       const prevThumbKey = existing.thumbKey;
-      const mapped = mapCardRow(data);
+      const nextCardData = dbPatch.card_data !== undefined ? dbPatch.card_data : (existing.cardData || null);
+      const mapped = mapCardRow(data, nextCardData);
       this.cards.set(cardId, mapped);
       const replacedKeys = [];
       if (prevArtKey && prevArtKey !== mapped.artKey) replacedKeys.push(prevArtKey);
@@ -2555,6 +2702,7 @@ class CloudSyncService {
     if (!destBatch || !this.canEditSpace(destBatch.spaceId)) {
       throw new Error('You have view-only access in this space.');
     }
+    const existingCardData = await this.ensureCardData(cardId);
     const now = new Date().toISOString();
     const newId = uid('ccard');
     const row = {
@@ -2574,7 +2722,7 @@ class CloudSyncService {
       notes: existing.notes || '',
       art_key: existing.artKey || null,
       thumb_key: existing.thumbKey || null,
-      card_data: existing.cardData ? JSON.parse(JSON.stringify(existing.cardData)) : {},
+      card_data: existingCardData ? JSON.parse(JSON.stringify(existingCardData)) : {},
       revision: 1,
       updated_by: this.user.id,
       created_at: now,
@@ -2622,6 +2770,7 @@ class CloudSyncService {
     }
 
     if (crossSpace.length) {
+      await this.ensureCardDataBatch(crossSpace.map((c) => c.id));
       const insertedRows = [];
       const removableSourceIds = [];
       const uploadedDestKeys = [];
@@ -2738,4 +2887,4 @@ class CloudSyncService {
   }
 }
 
-module.exports = { CloudSyncService, normalizeR2Url, parseCloudMediaKey, compressThumbBuffer, isAuthRejectionError, safeStorageFileName, makeCloudArtKey };
+module.exports = { CloudSyncService, CARD_META_COLUMNS, normalizeR2Url, parseCloudMediaKey, compressThumbBuffer, isAuthRejectionError, safeStorageFileName, makeCloudArtKey };

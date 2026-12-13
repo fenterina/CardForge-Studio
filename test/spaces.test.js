@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { LibraryStore, DEFAULT_LOCAL_SPACE_ID } = require('../src/main/libraryStore');
-const { CloudSyncService, normalizeR2Url, isAuthRejectionError, safeStorageFileName, makeCloudArtKey } = require('../src/main/cloudSync');
+const { CloudSyncService, CARD_META_COLUMNS, normalizeR2Url, isAuthRejectionError, safeStorageFileName, makeCloudArtKey } = require('../src/main/cloudSync');
 
 function tempStore(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-spaces-'));
@@ -608,4 +608,140 @@ test('transferring a shared batch to Personal space preserves newest-first creat
     store.listCards({ batchId: noTs.batch.id, sort: 'created-desc' }).map((c) => c.displayTitle),
     ['Card 3', 'Card 2', 'Card 1']
   );
+});
+
+test('refreshAll omits card_data, caches cardData on demand, and invalidates on revision change', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-egress-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mgr = new CloudSyncService({ rootDir: dir, autoSyncIntervalMs: 0 });
+  t.after(() => mgr.dispose());
+  mgr.user = { id: 'u1', email: 'owner@example.com' };
+
+  const selectCols = [];
+  let cardDataFetches = 0;
+  let currentRevision = 1;
+  let currentCardData = { version: 'borderless', text: { title: { text: 'Alpha v1' } } };
+
+  mgr.supabase = {
+    from: (table) => ({
+      select: (cols) => {
+        if (table === 'cards') selectCols.push(cols);
+        if (table === 'space_members') {
+          return { eq: () => ({ order: async () => ({ data: [{ space_id: 'sp-1', role: 'owner' }], error: null }) }) };
+        }
+        if (table === 'spaces') {
+          return { order: () => ({ order: async () => ({ data: [{ id: 'sp-1', name: 'YVOC', owner_id: 'u1', updated_at: '2026-12-07T00:00:00Z' }], error: null }) }) };
+        }
+        if (table === 'batches') {
+          return { order: () => ({ order: async () => ({ data: [{ id: 'cb-1', space_id: 'sp-1', name: 'Dec', updated_at: '2026-12-07T00:00:00Z' }], error: null }) }) };
+        }
+        if (table === 'cards') {
+          return {
+            order: () => ({
+              order: async () => ({
+                data: [{
+                  id: 'ccard_1',
+                  space_id: 'sp-1',
+                  batch_id: 'cb-1',
+                  title: 'Alpha',
+                  revision: currentRevision,
+                  updated_at: `2026-12-07T00:0${currentRevision}:00Z`,
+                }],
+                error: null,
+              }),
+            }),
+            eq: () => ({
+              maybeSingle: async () => {
+                cardDataFetches += 1;
+                return { data: { id: 'ccard_1', card_data: currentCardData, revision: currentRevision }, error: null };
+              },
+            }),
+          };
+        }
+        return { order: async () => ({ data: [], error: null }) };
+      },
+    }),
+  };
+
+  await mgr.refreshAll();
+  assert.equal(selectCols[0], CARD_META_COLUMNS);
+  assert.equal(selectCols[0].includes('card_data'), false);
+  assert.equal(mgr.cards.get('ccard_1').cardData, null);
+
+  // First getCard fetches card_data once
+  const first = await mgr.getCard('ccard_1');
+  assert.equal(cardDataFetches, 1);
+  assert.equal(first.cardData.text.title.text, 'Alpha v1');
+
+  // Second getCard + unchanged refreshAll reuse cached cardData (zero extra DB fetches)
+  await mgr.refreshAll();
+  const second = await mgr.getCard('ccard_1');
+  assert.equal(cardDataFetches, 1);
+  assert.equal(second.cardData.text.title.text, 'Alpha v1');
+
+  // Revision bump invalidates cached cardData and fetches fresh version
+  currentRevision = 2;
+  currentCardData = { version: 'borderless', text: { title: { text: 'Alpha v2' } } };
+  await mgr.refreshAll();
+  assert.equal(mgr.cards.get('ccard_1').cardData, null);
+  const third = await mgr.getCard('ccard_1');
+  assert.equal(cardDataFetches, 2);
+  assert.equal(third.cardData.text.title.text, 'Alpha v2');
+});
+
+test('offloadEmbeddedCardMedia extracts large base64 frame images and ensureMediaCached falls back to Supabase on R2 404', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-frame-r2-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mgr = new CloudSyncService({ rootDir: dir, autoSyncIntervalMs: 0 });
+  t.after(() => mgr.dispose());
+  mgr.user = { id: 'u1', email: 'owner@example.com' };
+  mgr.spaces.set('f21a92c4-899f-40f6-b512-6b857ff43f3a', { id: 'f21a92c4-899f-40f6-b512-6b857ff43f3a', name: 'YVOC', kind: 'cloud', role: 'owner' });
+
+  // Build a valid PNG buffer > 16 KB so it triggers frame offloading
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const bigPng = Buffer.concat([pngHeader, Buffer.alloc(18 * 1024, 0x42)]);
+  const bigDataUrl = `data:image/png;base64,${bigPng.toString('base64')}`;
+
+  const uploaded = [];
+  mgr.uploadMedia = async (key, buf, contentType) => {
+    uploaded.push({ key, bytes: buf.length, contentType });
+    return key;
+  };
+
+  const cardData = {
+    frames: [
+      { name: 'Custom Frame', src: bigDataUrl },
+      { name: 'Stock Frame', src: '/img/frames/m15/regular/m15FrameW.png' },
+    ],
+  };
+  await mgr.offloadEmbeddedCardMedia('f21a92c4-899f-40f6-b512-6b857ff43f3a', 'The Great Thumb', cardData);
+  assert.equal(uploaded.length, 1);
+  assert.match(cardData.frames[0].src, /^cloud-art:\/\/spaces\/f21a92c4-899f-40f6-b512-6b857ff43f3a\/art\/The-Great-Thumb-frame-1-[a-f0-9]{6}\.png$/);
+  assert.equal(cardData.frames[1].src, '/img/frames/m15/regular/m15FrameW.png');
+
+  // Verify R2 404 falls back seamlessly to Supabase Storage
+  const origFetch = global.fetch;
+  t.after(() => { global.fetch = origFetch; });
+  global.fetch = async () => new Response('Not found', { status: 404 });
+  mgr.getR2WorkerUrl = () => 'https://cardforge-media.example.workers.dev';
+  mgr.getAccessToken = async () => 'jwt-token';
+  const fallbackBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  let supabaseFallbackCalls = 0;
+  mgr.supabase = {
+    storage: {
+      from: () => ({
+        download: async () => {
+          supabaseFallbackCalls += 1;
+          return { data: new Blob([fallbackBytes]), error: null };
+        },
+      }),
+    },
+  };
+
+  const key = 'spaces/f21a92c4-899f-40f6-b512-6b857ff43f3a/art/legacy-card.png';
+  const cachedPath = await mgr.ensureMediaCached(key);
+  assert.equal(supabaseFallbackCalls, 1);
+  assert.deepEqual(fs.readFileSync(cachedPath), fallbackBytes);
 });

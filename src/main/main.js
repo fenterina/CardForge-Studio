@@ -493,12 +493,27 @@ async function waitForEditorReady(contents = editorView?.webContents) {
 
 function hydrateArtSource(cardData) {
   const clone = JSON.parse(JSON.stringify(cardData));
-  if (typeof clone.artSource === 'string' && clone.artSource.startsWith('local-art://')) {
-    const fname = clone.artSource.replace('local-art://', '');
-    clone.artSource = `http://127.0.0.1:${apiPort}/art/${encodeURIComponent(fname)}`;
-  } else if (typeof clone.artSource === 'string' && clone.artSource.startsWith('cloud-art://')) {
-    const key = clone.artSource.replace('cloud-art://', '');
-    clone.artSource = `http://127.0.0.1:${apiPort}/cloud-media/${key.split('/').map(encodeURIComponent).join('/')}`;
+  const toLocalUrl = (src) => {
+    if (typeof src !== 'string') return src;
+    if (src.startsWith('local-art://')) {
+      const fname = src.replace('local-art://', '');
+      return `http://127.0.0.1:${apiPort}/art/${encodeURIComponent(fname)}`;
+    }
+    if (src.startsWith('cloud-art://')) {
+      const key = src.replace('cloud-art://', '');
+      return `http://127.0.0.1:${apiPort}/cloud-media/${key.split('/').map(encodeURIComponent).join('/')}`;
+    }
+    return src;
+  };
+  if (typeof clone.artSource === 'string') {
+    clone.artSource = toLocalUrl(clone.artSource);
+  }
+  if (Array.isArray(clone.frames)) {
+    for (const frame of clone.frames) {
+      if (frame && typeof frame.src === 'string') {
+        frame.src = toLocalUrl(frame.src);
+      }
+    }
   }
   return clone;
 }
@@ -1316,7 +1331,10 @@ function createWindow() {
   mainWindow.on('resize', layoutViews);
   mainWindow.on('focus', () => {
     mainWindow?.webContents.send('window:focusChanged', true);
-    cloudSync?.syncSilently({ minIntervalMs: 15000 }).catch(() => {});
+    if (cloudSync) {
+      const minIntervalMs = (cloudSync.connected && !cloudSync.offline) ? 300000 : 15000;
+      cloudSync.syncSilently({ minIntervalMs }).catch(() => {});
+    }
   });
   mainWindow.on('blur', () => mainWindow?.webContents.send('window:focusChanged', false));
   mainWindow.on('maximize', () => {
