@@ -74,6 +74,14 @@ contextBridge.exposeInMainWorld('cardForge', {
   updateBatch: (id, patch) => ipcRenderer.invoke('batches:update', id, patch),
   deleteBatch: (id) => ipcRenderer.invoke('batches:delete', id),
 
+  // Batch Trash (Local 7-Day Archive)
+  listTrashBatches: () => ipcRenderer.invoke('trash:list'),
+  getTrashBatch: (trashId) => ipcRenderer.invoke('trash:getBatch', trashId),
+  restoreTrashBatch: (trashId, targetSpaceId) => ipcRenderer.invoke('trash:restore', trashId, targetSpaceId),
+  deleteTrashBatchPermanently: (trashId) => ipcRenderer.invoke('trash:deletePermanently', trashId),
+  emptyBatchTrash: () => ipcRenderer.invoke('trash:empty'),
+  openTrashFolder: () => ipcRenderer.invoke('trash:openFolder'),
+
   // Cards
   listCards: (filters) => ipcRenderer.invoke('cards:list', filters),
   reorderCards: (batchId, orderedIds, sort) => ipcRenderer.invoke('cards:reorder', { batchId, orderedIds, sort }),
@@ -98,6 +106,8 @@ contextBridge.exposeInMainWorld('cardForge', {
     return () => ipcRenderer.removeListener('library:selectForDownload', listener);
   },
   chooseDownloadDirectory: () => ipcRenderer.invoke('settings:chooseDownloadDirectory'),
+  chooseTrashDirectory: () => ipcRenderer.invoke('settings:chooseTrashDirectory'),
+  resetTrashDirectory: () => ipcRenderer.invoke('settings:resetTrashDirectory'),
   saveLibraryFilters: (filters) => ipcRenderer.invoke('settings:saveLibraryFilters', filters),
   getPngCacheStats: () => ipcRenderer.invoke('settings:getPngCacheStats'),
   clearPngCache: () => ipcRenderer.invoke('settings:clearPngCache'),

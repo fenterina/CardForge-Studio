@@ -5,6 +5,7 @@ const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const { AppUpdates } = require('./appUpdates');
 const { LibraryStore, safeFileName, getDisplayTitle } = require('./libraryStore');
+const { BatchTrashStore, validateTrashDirectory } = require('./batchTrashStore');
 const { CloudSyncService } = require('./cloudSync');
 const { syncNicknameLayout } = require('./nicknameLayout');
 const { fitNewArt } = require('./fitNewArt');
@@ -34,6 +35,7 @@ const EDITOR_HISTORY_SCRIPT = fs.readFileSync(path.join(__dirname, 'editorHistor
 let mainWindow = null;
 let editorView = null;
 let store = null;
+let batchTrash = null;
 let cloudSync = null;
 let pngCache = null;
 let pngWorker = null;
@@ -1379,6 +1381,10 @@ function registerIpc(updates) {
       libraryDir: store.rootDir,
       printTypes,
       downloadDirectory: settings.downloadDirectory || '',
+      trashDirectory: batchTrash ? batchTrash.getTrashDir() : '',
+      defaultTrashDirectory: batchTrash ? batchTrash.defaultDir : '',
+      trashDirectoryIsCustom: Boolean(settings.trashDirectory),
+      trashRetentionDays: batchTrash ? batchTrash.retentionDays : 7,
       libraryFilters: settings.libraryFilters,
       apiUrl: `http://127.0.0.1:${apiPort}`,
       activeCardId: editorSession.activeCardId,
@@ -1657,7 +1663,57 @@ function registerIpc(updates) {
     return store.updateBatch(id, patch);
   });
   ipcMain.handle('batches:delete', async (_e, id) => {
-    const res = cloudSync?.hasBatch(id)
+    const isCloud = Boolean(cloudSync?.hasBatch(id));
+    let archived = null;
+
+    if (isCloud) {
+      const batch = cloudSync.batches.get(id);
+      if (!batch) throw new Error('Batch not found.');
+      if (!cloudSync.canEditSpace(batch.spaceId)) {
+        throw new Error('You have view-only access in this space.');
+      }
+      const space = cloudSync.spaces.get(batch.spaceId);
+      const downloaded = await cloudSync.downloadBatchForLocalCopy(id, (current, total, stage) => {
+        mainWindow?.webContents.send('batches:syncProgress', {
+          label: `Archiving "${batch.name}" to Batch Trash`,
+          destination: 'Local Batch Trash (7-day recovery)',
+          current,
+          total,
+          stage: stage || 'Downloading cards…',
+        });
+      });
+      archived = batchTrash.archiveBatch({
+        batch,
+        cards: downloaded.cards,
+        sourceKind: 'cloud',
+        sourceSpaceId: batch.spaceId,
+        sourceSpaceName: space?.name || 'Shared Space',
+      });
+    } else {
+      const localBatch = store.listBatches().find((b) => b.id === id);
+      if (!localBatch) throw new Error(`Batch not found: ${id}`);
+      const localSpace = store.listSpaces().find((s) => s.id === localBatch.spaceId);
+      const localCards = store.listCards({ batchId: id }).map((meta) => {
+        const full = store.getCard(meta.id);
+        if (!full) return null;
+        const artPath = full.artFile ? store.artFilePath(full.artFile) : null;
+        const thumbPath = (full.thumbFile && store.safeThumbPath(full.thumbFile)) || (full.hasThumb ? store.thumbFilePath(full.id) : null);
+        return {
+          ...full,
+          artPath: artPath && fs.existsSync(artPath) ? artPath : null,
+          thumbPath: thumbPath && fs.existsSync(thumbPath) ? thumbPath : null,
+        };
+      }).filter(Boolean);
+      archived = batchTrash.archiveBatch({
+        batch: localBatch,
+        cards: localCards,
+        sourceKind: 'local',
+        sourceSpaceId: localBatch.spaceId,
+        sourceSpaceName: localSpace?.name || 'Personal',
+      });
+    }
+
+    const res = isCloud
       ? await cloudSync.deleteBatch(id)
       : store.deleteBatch(id, { removeCards: true });
     if (Array.isArray(res?.removedCardIds) && res.removedCardIds.length) {
@@ -1668,7 +1724,131 @@ function registerIpc(updates) {
       syncEditorLoadedCardId(null, 'ready');
       mainWindow?.webContents.send('editor:cardChanged', { cardId: null });
     }
-    return res;
+    return { ...res, archived };
+  });
+
+  // Batch Trash (Local 7-Day Recovery Archive)
+  function buildLocalThumbDataUrl(thumbPath) {
+    if (!thumbPath || !fs.existsSync(thumbPath)) return null;
+    try {
+      const ext = path.extname(thumbPath).toLowerCase();
+      if (ext === '.png') {
+        return `data:image/png;base64,${fs.readFileSync(thumbPath).toString('base64')}`;
+      }
+      const img = nativeImage.createFromPath(thumbPath);
+      if (img && !img.isEmpty()) return img.toDataURL();
+    } catch {}
+    return null;
+  }
+
+  ipcMain.handle('trash:list', () => ({
+    batches: batchTrash ? batchTrash.listBatches() : [],
+    trashDirectory: batchTrash ? batchTrash.getTrashDir() : '',
+    defaultTrashDirectory: batchTrash ? batchTrash.defaultDir : '',
+    trashDirectoryIsCustom: Boolean(store.getSettings().trashDirectory),
+    retentionDays: batchTrash ? batchTrash.retentionDays : 7,
+  }));
+
+  ipcMain.handle('trash:getBatch', (_e, trashId) => {
+    if (!batchTrash) return null;
+    return batchTrash.getBatch(trashId);
+  });
+
+  ipcMain.handle('trash:openFolder', () => {
+    if (!batchTrash) return '';
+    return shell.openPath(batchTrash.ensureTrashDir());
+  });
+
+  ipcMain.handle('trash:deletePermanently', (_e, trashId) => {
+    if (!batchTrash) return { deleted: false };
+    return batchTrash.deletePermanently(trashId);
+  });
+
+  ipcMain.handle('trash:empty', () => {
+    if (!batchTrash) return { deletedCount: 0 };
+    return batchTrash.emptyTrash();
+  });
+
+  ipcMain.handle('trash:restore', async (_e, trashId, targetSpaceId = null) => {
+    if (!batchTrash) throw new Error('Batch Trash is unavailable.');
+    const loaded = batchTrash.loadBatchForRestore(trashId);
+    const localSpaces = store.listSpaces();
+    const defaultLocalSpace = localSpaces[0];
+
+    let destSpaceId = targetSpaceId || loaded.sourceSpaceId;
+    let destIsCloud = Boolean(destSpaceId && cloudSync?.hasSpace(destSpaceId));
+
+    // If original cloud space is unavailable/read-only/offline and no explicit target was chosen, fall back to local space
+    if (destIsCloud) {
+      const canUseCloud =
+        Boolean(cloudSync.user) &&
+        !cloudSync.offline &&
+        cloudSync.canEditSpace(destSpaceId);
+      if (!canUseCloud) {
+        if (targetSpaceId) {
+          throw new Error('That Shared Space is offline or read-only right now. Restore to a local space instead.');
+        }
+        destIsCloud = false;
+        destSpaceId = defaultLocalSpace?.id || null;
+      }
+    } else if (!localSpaces.some((s) => s.id === destSpaceId)) {
+      destSpaceId = defaultLocalSpace?.id || null;
+    }
+
+    if (destIsCloud) {
+      const dstSpace = cloudSync.spaces.get(destSpaceId);
+      const published = await cloudSync.publishLocalBatchToSpace({
+        localBatch: {
+          name: loaded.name,
+          description: loaded.description,
+          createdAt: loaded.createdAt,
+        },
+        localCards: loaded.cards,
+        targetSpaceId: destSpaceId,
+        onProgress: (current, total, stage) => {
+          mainWindow?.webContents.send('batches:syncProgress', {
+            label: `Restoring "${loaded.name}"`,
+            destination: dstSpace?.name || 'Shared Space',
+            current,
+            total,
+            stage,
+          });
+        },
+      });
+      batchTrash.deletePermanently(trashId);
+      return {
+        restored: true,
+        kind: 'cloud',
+        batchId: published.batchId,
+        spaceId: destSpaceId,
+        spaceName: dstSpace?.name || 'Shared Space',
+        name: loaded.name,
+        count: published.count,
+      };
+    }
+
+    const dstLocal = localSpaces.find((s) => s.id === destSpaceId) || defaultLocalSpace;
+    const localItems = loaded.cards.map((c) => ({
+      ...c,
+      thumbDataUrl: buildLocalThumbDataUrl(c.thumbPath),
+    }));
+    const imported = store.importBatchCopy({
+      spaceId: dstLocal?.id || null,
+      name: loaded.name,
+      description: loaded.description,
+      cards: localItems,
+    });
+    batchTrash.deletePermanently(trashId);
+    mainWindow?.webContents.send('library:changed');
+    return {
+      restored: true,
+      kind: 'local',
+      batchId: imported.batch.id,
+      spaceId: dstLocal?.id || null,
+      spaceName: dstLocal?.name || 'Personal',
+      name: loaded.name,
+      count: imported.count,
+    };
   });
 
   // Cards (Local + Shared)
@@ -1859,6 +2039,42 @@ function registerIpc(updates) {
   }
 
   ipcMain.handle('settings:chooseDownloadDirectory', chooseDownloadDirectory);
+  ipcMain.handle('settings:chooseTrashDirectory', async () => {
+    const currentDir = batchTrash ? batchTrash.getTrashDir() : store.rootDir;
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose a local Batch Trash / Archive folder',
+      defaultPath: fs.existsSync(currentDir) ? currentDir : app.getPath('documents'),
+      properties: ['openDirectory', 'createDirectory'],
+      buttonLabel: 'Use as Batch Trash',
+    });
+    if (canceled || !filePaths.length) return null;
+    const validated = validateTrashDirectory(filePaths[0], {
+      forbiddenExact: [store.rootDir],
+      forbiddenSubtrees: [
+        store.cardsDir,
+        store.artDir,
+        store.thumbsDir,
+        store.exportsDir,
+        path.join(store.rootDir, 'cloud-cache'),
+        path.join(store.rootDir, 'png-cache'),
+      ],
+    });
+    store.saveSettings({ trashDirectory: validated });
+    batchTrash?.purgeExpired();
+    return {
+      trashDirectory: validated,
+      isCustom: true,
+    };
+  });
+  ipcMain.handle('settings:resetTrashDirectory', () => {
+    store.saveSettings({ trashDirectory: '' });
+    const dir = batchTrash ? batchTrash.ensureTrashDir() : path.join(store.rootDir, 'batch-trash');
+    batchTrash?.purgeExpired();
+    return {
+      trashDirectory: dir,
+      isCustom: false,
+    };
+  });
   ipcMain.handle('settings:saveLibraryFilters', (_e, { style, status, printType, sort }) => {
     store.saveSettings({ libraryFilters: { style, status, printType, sort } });
   });
@@ -2683,6 +2899,13 @@ app.whenReady().then(async () => {
   const seedDir = resolveSeedDir();
 
   store = new LibraryStore(libraryDir, seedDir);
+  batchTrash = new BatchTrashStore({
+    defaultDir: path.join(libraryDir, 'batch-trash'),
+    getConfiguredDir: () => store.getSettings().trashDirectory,
+  });
+  try {
+    batchTrash.purgeExpired();
+  } catch {}
   pngCache = new CardPngCache(path.join(libraryDir, 'png-cache'));
   try {
     const localIds = store.readIndex().cards.map((c) => c.id);
@@ -2720,6 +2943,7 @@ app.whenReady().then(async () => {
   const started = await startLocalApi({
     store,
     cloudSync,
+    batchTrash,
     port: DEFAULT_PORT,
     onLibraryChanged: () => {
       mainWindow?.webContents.send('library:changed');
@@ -2745,10 +2969,21 @@ app.whenReady().then(async () => {
   registerIpc(updates);
   createWindow();
   cloudSync.init().catch(() => {});
+  const purgeTrashIfExpired = () => {
+    try {
+      const res = batchTrash?.purgeExpired();
+      if (res?.purgedCount > 0) {
+        mainWindow?.webContents.send('library:changed');
+      }
+    } catch {}
+  };
+  const trashPurgeTimer = setInterval(purgeTrashIfExpired, 60 * 60 * 1000);
   powerMonitor.on('resume', () => {
+    purgeTrashIfExpired();
     cloudSync?.syncSilently({ force: true, resubscribe: true }).catch(() => {});
   });
   app.once('before-quit', () => {
+    clearInterval(trashPurgeTimer);
     prewarmPaused = true;
     prewarmQueue = [];
     pngWorker?.dispose();

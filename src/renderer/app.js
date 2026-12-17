@@ -9,6 +9,12 @@ const state = {
   collapsedSpaces: new Set(JSON.parse(localStorage.getItem('cf_collapsed_spaces') || '[]')),
   batches: [],
   cards: [],
+  trashBatches: [],
+  trashDirectory: '',
+  trashDirectoryIsCustom: false,
+  trashRetentionDays: 7,
+  selectedTrashId: null,
+  activeTrashBatch: null,
   selectedCards: new Set(),
   selectionMode: false,
   selectionBusy: false,
@@ -74,6 +80,8 @@ const els = {
 
   batchAllBtn: document.getElementById('batch-all-btn'),
   countAll: document.getElementById('count-all'),
+  btnBatchTrash: document.getElementById('btn-batch-trash'),
+  countTrash: document.getElementById('count-trash'),
   batchList: document.getElementById('batch-list'),
   btnNewSpace: document.getElementById('btn-new-space'),
   btnJoinSpace: document.getElementById('btn-join-space'),
@@ -103,6 +111,23 @@ const els = {
   downloadSelected: document.getElementById('btn-download-selected'),
   deleteSelected: document.getElementById('btn-delete-selected'),
   cardsGrid: document.getElementById('cards-grid'),
+  sortControls: document.querySelector('.sort-controls'),
+  trashToolbarActions: document.getElementById('trash-toolbar-actions'),
+  btnTrashBack: document.getElementById('btn-trash-back'),
+  btnTrashOpenFolder: document.getElementById('btn-trash-open-folder'),
+  btnTrashEmpty: document.getElementById('btn-trash-empty'),
+  trashView: document.getElementById('trash-view'),
+  trashBannerPath: document.getElementById('trash-banner-path'),
+  btnTrashChangeFolder: document.getElementById('btn-trash-change-folder'),
+  trashDetailBar: document.getElementById('trash-detail-bar'),
+  trashDetailMeta: document.getElementById('trash-detail-meta'),
+  btnTrashDetailRestore: document.getElementById('btn-trash-detail-restore'),
+  btnTrashDetailDelete: document.getElementById('btn-trash-detail-delete'),
+  trashBatchesGrid: document.getElementById('trash-batches-grid'),
+  trashCardsGrid: document.getElementById('trash-cards-grid'),
+  trashEmptyState: document.getElementById('trash-empty-state'),
+  btnTrashEmptyOpen: document.getElementById('btn-trash-empty-open'),
+  btnTrashEmptyChange: document.getElementById('btn-trash-empty-change'),
   emptyState: document.getElementById('empty-state'),
   offlineState: document.getElementById('offline-state'),
   offlineStateTitle: document.getElementById('offline-state-title'),
@@ -504,41 +529,79 @@ async function refreshData() {
   refreshing = true;
   renderSelection();
   try {
+    const isTrashView = state.selectedBatchId === '__trash__' && !state.selectedSpaceId;
     const filters = currentLibraryFilters();
     const listQuery = {
       spaceId: state.selectedSpaceId,
-      batchId: state.selectedSpaceId ? 'all' : state.selectedBatchId,
+      batchId: state.selectedSpaceId ? 'all' : (isTrashView ? 'all' : state.selectedBatchId),
       search: state.search,
       ...filters,
     };
-    const needFullPrintCounts = filters.printType && filters.printType !== 'all';
-    const [spaces, batches, filteredCards, allPrintCards] = await Promise.all([
+    const needFullPrintCounts = !isTrashView && filters.printType && filters.printType !== 'all';
+    const [spaces, batches, trashData, filteredCards, allPrintCards, activeTrashBatch] = await Promise.all([
       api.listSpaces(),
       api.listBatches(),
-      api.listCards(listQuery),
+      api.listTrashBatches ? api.listTrashBatches().catch(() => null) : Promise.resolve(null),
+      isTrashView ? Promise.resolve([]) : api.listCards(listQuery),
       needFullPrintCounts ? api.listCards({ ...listQuery, printType: 'all' }) : Promise.resolve(null),
+      isTrashView && state.selectedTrashId && api.getTrashBatch
+        ? api.getTrashBatch(state.selectedTrashId).catch(() => null)
+        : Promise.resolve(null),
     ]);
     if (version !== refreshVersion) return;
-    // Reset selection if the currently selected batch/space was deleted remotely
-    if (state.selectedBatchId !== 'all' && !state.selectedSpaceId && !batches.some((b) => b.id === state.selectedBatchId)) {
-      state.selectedBatchId = 'all';
+    if (trashData) {
+      state.trashBatches = Array.isArray(trashData.batches) ? trashData.batches : [];
+      state.trashDirectory = trashData.trashDirectory || '';
+      state.trashDirectoryIsCustom = Boolean(trashData.trashDirectoryIsCustom);
+      state.trashRetentionDays = Number(trashData.retentionDays) || 7;
     }
-    if (state.selectedSpaceId && !spaces.some((s) => s.id === state.selectedSpaceId)) {
-      state.selectedSpaceId = null;
-      state.selectedBatchId = 'all';
+    if (isTrashView) {
+      if (state.selectedTrashId && !activeTrashBatch) {
+        state.selectedTrashId = null;
+      }
+      state.activeTrashBatch = activeTrashBatch || null;
+    } else {
+      state.selectedTrashId = null;
+      state.activeTrashBatch = null;
+      // Reset selection if the currently selected batch/space was deleted remotely
+      if (state.selectedBatchId !== 'all' && !state.selectedSpaceId && !batches.some((b) => b.id === state.selectedBatchId)) {
+        state.selectedBatchId = 'all';
+      }
+      if (state.selectedSpaceId && !spaces.some((s) => s.id === state.selectedSpaceId)) {
+        state.selectedSpaceId = null;
+        state.selectedBatchId = 'all';
+      }
     }
     state.selectedCards = new Set(filteredCards.filter((card) => state.selectedCards.has(card.id)).map((card) => card.id));
     state.spaces = spaces;
     state.batches = batches;
     state.cards = filteredCards;
-    updatePrintTypeFilterCounts(allPrintCards || filteredCards);
+    if (!isTrashView) {
+      updatePrintTypeFilterCounts(allPrintCards || filteredCards);
+    }
     const localCount = batches
       .filter((batch) => batch.kind !== 'cloud')
       .reduce((sum, batch) => sum + (batch.cardCount || 0), 0);
     els.countAll.textContent = String(localCount);
+    if (els.countTrash) {
+      const trashCount = state.trashBatches.length;
+      els.countTrash.textContent = String(trashCount);
+      els.countTrash.hidden = trashCount === 0;
+    }
+    if (els.btnBatchTrash) {
+      const n = state.trashBatches.length;
+      els.btnBatchTrash.title = n > 0 ? `Batch Trash (${n} deleted batch${n === 1 ? '' : 'es'})` : 'Batch Trash (7-day recovery)';
+    }
     renderBatches();
-    renderCards();
-    syncPngCacheStatus(filteredCards);
+    if (isTrashView) {
+      renderTrashView();
+    } else {
+      if (els.trashView) els.trashView.hidden = true;
+      if (els.trashToolbarActions) els.trashToolbarActions.hidden = true;
+      if (els.sortControls) els.sortControls.hidden = false;
+      renderCards();
+      syncPngCacheStatus(filteredCards);
+    }
   } catch (err) {
     if (version !== refreshVersion) return;
     state.cards = [];
@@ -586,7 +649,11 @@ function getSelectedCloudOfflineInfo() {
 }
 
 function renderBatches() {
+  const isTrash = !state.selectedSpaceId && state.selectedBatchId === '__trash__';
   els.batchAllBtn.classList.toggle('is-active', state.selectedBatchId === 'all' && !state.selectedSpaceId);
+  if (els.btnBatchTrash) {
+    els.btnBatchTrash.classList.toggle('is-active', isTrash);
+  }
   els.moveToBatch.replaceChildren(new Option('Move to…', ''), ...batchOptions());
   const globalOffline = isCloudOffline();
 
@@ -662,6 +729,17 @@ function renderBatches() {
       ? `${s.description ? s.description + ' · ' : ''}Shared Space (${s.role}) · ${sOffline ? 'Offline' : 'Live Sync'}`
       : (s?.description || 'Local Space on this device');
     els.currentBatchDesc.textContent = `${baseDesc}${printSuffix}`;
+  } else if (state.selectedBatchId === '__trash__') {
+    if (state.activeTrashBatch) {
+      els.currentBatchTitle.textContent = `Batch Trash · ${state.activeTrashBatch.name}`;
+      els.currentBatchDesc.textContent = `${state.activeTrashBatch.cardCount} card${state.activeTrashBatch.cardCount === 1 ? '' : 's'} · From ${state.activeTrashBatch.sourceSpaceName || 'Library'} · ${formatTrashCountdown(state.activeTrashBatch.msRemaining).label}`;
+    } else {
+      els.currentBatchTitle.textContent = 'Batch Trash';
+      const count = state.trashBatches.length;
+      els.currentBatchDesc.textContent = count > 0
+        ? `${count} deleted batch${count === 1 ? '' : 'es'} stored locally · Auto-deletes after ${state.trashRetentionDays} days`
+        : `Deleted batches are kept locally for ${state.trashRetentionDays} days before permanent removal`;
+    }
   } else if (state.selectedBatchId === 'all') {
     els.currentBatchTitle.textContent = 'All Works';
     els.currentBatchDesc.textContent = `Local cards across your device${printSuffix}`;
@@ -1098,6 +1176,279 @@ function cardThumbUrl(card, apiUrl) {
   return `${apiUrl}/thumbs/${encodeURIComponent(card.thumbFile)}?t=${encodeURIComponent(card.updatedAt || '')}`;
 }
 
+function formatTrashCountdown(msRemaining) {
+  const ms = Math.max(0, Number(msRemaining) || 0);
+  const hours = Math.ceil(ms / (60 * 60 * 1000));
+  if (hours <= 1) return { label: '< 1h left', urgent: true };
+  if (hours < 24) return { label: `${hours}h left`, urgent: true };
+  const days = Math.ceil(ms / (24 * 60 * 60 * 1000));
+  return { label: `${days} day${days === 1 ? '' : 's'} left`, urgent: days <= 1 };
+}
+
+function trashThumbUrl(trashId, fileName, apiUrl) {
+  if (!trashId || !fileName || !apiUrl) return '';
+  return `${apiUrl}/trash-thumbs/${encodeURIComponent(trashId)}/${encodeURIComponent(fileName)}`;
+}
+
+function renderTrashView() {
+  if (!els.trashView) return;
+  els.cardsGrid.hidden = true;
+  els.cardsGrid.innerHTML = '';
+  els.emptyState.hidden = true;
+  if (els.offlineState) els.offlineState.hidden = true;
+  if (els.sortControls) els.sortControls.hidden = true;
+  if (els.trashToolbarActions) els.trashToolbarActions.hidden = false;
+  els.trashView.hidden = false;
+
+  const apiUrl = state.appInfo?.apiUrl || '';
+  const query = String(state.search || '').trim().toLowerCase();
+  if (els.trashBannerPath) {
+    els.trashBannerPath.textContent = state.trashDirectory || 'Default folder';
+  }
+  if (els.btnTrashEmpty) {
+    els.btnTrashEmpty.disabled = state.trashBatches.length === 0;
+  }
+
+  const detail = state.activeTrashBatch;
+  if (detail) {
+    if (els.btnTrashBack) els.btnTrashBack.hidden = false;
+    if (els.trashDetailBar) els.trashDetailBar.hidden = false;
+    if (els.trashBatchesGrid) els.trashBatchesGrid.hidden = true;
+    if (els.trashEmptyState) els.trashEmptyState.hidden = true;
+
+    const countdown = formatTrashCountdown(detail.msRemaining);
+    if (els.trashDetailMeta) {
+      els.trashDetailMeta.innerHTML = `
+        <span class="trash-origin-pill">${escapeHtml(detail.sourceSpaceName)} (${detail.sourceKind === 'cloud' ? 'Shared' : 'Local'})</span>
+        <span>Deleted ${escapeHtml(formatCardDate(detail.deletedAt))}</span>
+        <span class="trash-expiry-pill ${countdown.urgent ? 'is-urgent' : ''}">${escapeHtml(countdown.label)}</span>
+      `;
+    }
+
+    const cards = (detail.cards || []).filter((c) => {
+      if (!query) return true;
+      const hay = `${c.displayTitle || ''} ${c.title || ''} ${c.type || ''} ${c.customer || ''} ${c.notes || ''}`.toLowerCase();
+      return hay.includes(query);
+    });
+
+    if (els.trashCardsGrid) {
+      els.trashCardsGrid.hidden = false;
+      if (!cards.length) {
+        els.trashCardsGrid.innerHTML = '';
+        if (els.trashEmptyState) {
+          els.trashEmptyState.hidden = false;
+          els.trashEmptyState.querySelector('h2').textContent = query ? 'No matching archived cards' : 'This deleted batch has no cards';
+          els.trashEmptyState.querySelector('p').textContent = query
+            ? 'Try clearing your search filter to see all cards in this deleted batch.'
+            : 'You can still restore this empty batch or delete it permanently.';
+        }
+      } else {
+        els.trashCardsGrid.innerHTML = cards
+          .map((card) => {
+            const title = escapeHtml(card.displayTitle || card.title || 'Untitled Card');
+            const src = card.hasThumb && card.thumbFile ? trashThumbUrl(detail.trashId, card.thumbFile, apiUrl) : '';
+            const printTypeInfo = (state.appInfo?.printTypes || []).find((t) => t.id === card.printType);
+            const thumbHtml = src
+              ? `<img class="card-thumb-img" draggable="false" src="${src}" alt="${title}" loading="lazy" />`
+              : `<div class="card-placeholder">
+                   <div class="placeholder-top"><span class="placeholder-title">${title}</span></div>
+                   <div class="placeholder-bottom"><span>${escapeHtml(card.type || 'Custom Card')}</span><span>${escapeHtml(card.pt || '')}</span></div>
+                 </div>`;
+            return `
+              <article class="card-tile trash-card-tile">
+                <div class="card-media">
+                  ${printTypeInfo ? `<span class="print-badge" data-type="${escapeHtml(printTypeInfo.id)}"><span>${escapeHtml(printTypeInfo.badge || printTypeInfo.label)}</span></span>` : ''}
+                  <div class="card-thumb-btn">${thumbHtml}</div>
+                </div>
+                <div class="card-meta">
+                  <div class="card-title-row">
+                    <h3 class="card-title" title="${title}">${title}</h3>
+                    <span class="style-tag">${styleLabel(card.style)}</span>
+                  </div>
+                  <div class="card-time">Created ${escapeHtml(formatCardDate(card.createdAt))}</div>
+                </div>
+              </article>
+            `;
+          })
+          .join('');
+      }
+    }
+    return;
+  }
+
+  // Batch Trash overview
+  if (els.btnTrashBack) els.btnTrashBack.hidden = true;
+  if (els.trashDetailBar) els.trashDetailBar.hidden = true;
+  if (els.trashCardsGrid) {
+    els.trashCardsGrid.hidden = true;
+    els.trashCardsGrid.innerHTML = '';
+  }
+
+  const batches = state.trashBatches.filter((b) => {
+    if (!query) return true;
+    const hay = `${b.name || ''} ${b.description || ''} ${b.sourceSpaceName || ''}`.toLowerCase();
+    return hay.includes(query);
+  });
+
+  if (!batches.length) {
+    if (els.trashBatchesGrid) {
+      els.trashBatchesGrid.hidden = true;
+      els.trashBatchesGrid.innerHTML = '';
+    }
+    if (els.trashEmptyState) {
+      els.trashEmptyState.hidden = false;
+      els.trashEmptyState.querySelector('h2').textContent = query ? 'No matching deleted batches' : 'Batch Trash is empty';
+      els.trashEmptyState.querySelector('p').textContent = query
+        ? 'Try another search term or clear the search box.'
+        : `Deleted batches (local and shared) appear here for ${state.trashRetentionDays} days before being permanently removed, while freeing cloud storage right away.`;
+    }
+    return;
+  }
+
+  if (els.trashEmptyState) els.trashEmptyState.hidden = true;
+  if (els.trashBatchesGrid) {
+    els.trashBatchesGrid.hidden = false;
+    els.trashBatchesGrid.innerHTML = batches
+      .map((b) => {
+        const countdown = formatTrashCountdown(b.msRemaining);
+        const thumbs = (b.previewThumbs || []).slice(0, 4);
+        const collageHtml = thumbs.length
+          ? thumbs
+              .map((t) => `<img class="trash-collage-thumb" src="${trashThumbUrl(b.trashId, t.thumbFile, apiUrl)}" alt="${escapeHtml(t.title)}" loading="lazy" />`)
+              .join('')
+          : `<div class="trash-collage-empty">${b.cardCount > 0 ? `${b.cardCount} card${b.cardCount === 1 ? '' : 's'}` : 'Empty batch'}</div>`;
+
+        return `
+          <article class="trash-batch-card" data-trash-id="${escapeHtml(b.trashId)}">
+            <div class="trash-collage">${collageHtml}</div>
+            <div class="trash-batch-head">
+              <h3 class="trash-batch-name">${escapeHtml(b.name)}</h3>
+              <span class="trash-expiry-pill ${countdown.urgent ? 'is-urgent' : ''}" title="Auto-deletes ${escapeHtml(formatCardDate(b.expiresAt))}">${escapeHtml(countdown.label)}</span>
+            </div>
+            <div class="trash-batch-meta">
+              <span class="trash-origin-pill">${escapeHtml(b.sourceSpaceName)} · ${b.sourceKind === 'cloud' ? 'Shared' : 'Local'}</span>
+              <span>${b.cardCount} card${b.cardCount === 1 ? '' : 's'}</span>
+              <span>· Deleted ${escapeHtml(formatCardDate(b.deletedAt))}</span>
+            </div>
+            <div class="trash-batch-actions">
+              <button type="button" class="btn btn-secondary" data-trash-action="view" data-trash-id="${escapeHtml(b.trashId)}">View</button>
+              <button type="button" class="btn btn-primary" data-trash-action="restore" data-trash-id="${escapeHtml(b.trashId)}">Restore</button>
+              <button type="button" class="btn btn-ghost btn-icon is-danger-text" data-trash-action="delete" data-trash-id="${escapeHtml(b.trashId)}" title="Delete permanently" aria-label="Delete ${escapeHtml(b.name)} permanently">
+                <svg class="card-action-icon" aria-hidden="true"><use href="#icon-card-delete"/></svg>
+              </button>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+}
+
+async function restoreTrashedBatch(trashId) {
+  const item = state.trashBatches.find((b) => b.trashId === trashId) || state.activeTrashBatch;
+  if (!item) return;
+
+  let targetSpaceId = item.sourceSpaceId || null;
+  let willUploadToCloud = false;
+  const targetSpace = state.spaces.find((s) => s.id === targetSpaceId);
+
+  if (item.sourceKind === 'cloud') {
+    const canRestoreToOriginal =
+      Boolean(targetSpace) &&
+      targetSpace.kind === 'cloud' &&
+      targetSpace.role !== 'viewer' &&
+      !isCloudOffline() &&
+      !targetSpace.offline;
+    if (canRestoreToOriginal) {
+      willUploadToCloud = true;
+    } else {
+      const localFallback = state.spaces.find((s) => s.kind !== 'cloud');
+      const ok = await confirmAction({
+        title: 'Restore Batch Locally?',
+        message: `"${item.sourceSpaceName || 'Original Shared Space'}" isn’t available right now (offline, read-only, or removed). Restore "${item.name}" to "${localFallback?.name || 'Personal'}" instead? You can drag it back to a Shared Space anytime.`,
+        confirmLabel: 'Restore Locally',
+        tone: 'primary',
+      });
+      if (!ok) return;
+      targetSpaceId = localFallback?.id || null;
+      willUploadToCloud = false;
+    }
+  } else if (!targetSpace) {
+    const localFallback = state.spaces.find((s) => s.kind !== 'cloud');
+    targetSpaceId = localFallback?.id || null;
+  }
+
+  if (willUploadToCloud && item.cardCount > 0) {
+    showSyncProgress({
+      title: `Restoring "${item.name}"`,
+      destination: targetSpace?.name || 'Shared Space',
+      current: 0,
+      total: item.cardCount,
+      stage: 'Uploading cards…',
+    });
+  }
+
+  try {
+    const res = await api.restoreTrashBatch(trashId, targetSpaceId);
+    state.selectedTrashId = null;
+    state.activeTrashBatch = null;
+    state.selectedSpaceId = null;
+    state.selectedBatchId = res.batchId || 'all';
+    if (res.spaceId) {
+      state.collapsedSpaces.delete(res.spaceId);
+      saveCollapsedSpaces();
+    }
+    showToast(`Restored "${res.name}" (${res.count} card${res.count === 1 ? '' : 's'}) to ${res.spaceName}`, 4200);
+    await refreshData();
+  } catch (err) {
+    showToast(err.message || 'Could not restore batch', 5500);
+  } finally {
+    hideSyncProgress();
+  }
+}
+
+async function deleteTrashedBatchPermanently(trashId) {
+  const item = state.trashBatches.find((b) => b.trashId === trashId) || state.activeTrashBatch;
+  if (!item) return;
+  const ok = await confirmAction({
+    title: 'Delete Permanently?',
+    message: `Permanently delete "${item.name}" (${item.cardCount} card${item.cardCount === 1 ? '' : 's'}) from Batch Trash? This cannot be undone.`,
+    confirmLabel: 'Delete Permanently',
+  });
+  if (!ok) return;
+  try {
+    await api.deleteTrashBatchPermanently(trashId);
+    if (state.selectedTrashId === trashId) {
+      state.selectedTrashId = null;
+      state.activeTrashBatch = null;
+    }
+    showToast(`Permanently deleted "${item.name}"`);
+    await refreshData();
+  } catch (err) {
+    showToast(err.message || 'Could not delete archived batch', 4500);
+  }
+}
+
+async function emptyAllBatchTrash() {
+  const count = state.trashBatches.length;
+  if (!count) return;
+  const ok = await confirmAction({
+    title: 'Empty Batch Trash?',
+    message: `Permanently delete all ${count} archived batch${count === 1 ? '' : 'es'} from your local Batch Trash folder? This cannot be undone.`,
+    confirmLabel: 'Empty Trash',
+  });
+  if (!ok) return;
+  try {
+    const res = await api.emptyBatchTrash();
+    state.selectedTrashId = null;
+    state.activeTrashBatch = null;
+    showToast(`Permanently deleted ${res?.deletedCount || count} archived batch${count === 1 ? '' : 'es'}`);
+    await refreshData();
+  } catch (err) {
+    showToast(err.message || 'Could not empty Batch Trash', 4500);
+  }
+}
+
 function renderCards() {
   const cloudOfflineInfo = getSelectedCloudOfflineInfo();
   if (cloudOfflineInfo) {
@@ -1392,7 +1743,53 @@ els.batchAllBtn.addEventListener('click', () => {
   closeSpaceMenu();
   state.selectedSpaceId = null;
   state.selectedBatchId = 'all';
+  state.selectedTrashId = null;
   refreshData();
+});
+
+els.btnBatchTrash?.addEventListener('click', () => {
+  closeBatchMenu();
+  closeSpaceMenu();
+  state.selectedSpaceId = null;
+  state.selectedBatchId = '__trash__';
+  state.selectedTrashId = null;
+  refreshData();
+});
+
+els.btnTrashBack?.addEventListener('click', () => {
+  state.selectedTrashId = null;
+  state.activeTrashBatch = null;
+  refreshData();
+});
+
+els.btnTrashOpenFolder?.addEventListener('click', () => api.openTrashFolder?.());
+els.btnTrashEmptyOpen?.addEventListener('click', () => api.openTrashFolder?.());
+els.btnTrashEmpty?.addEventListener('click', emptyAllBatchTrash);
+els.btnTrashDetailRestore?.addEventListener('click', () => {
+  if (state.selectedTrashId) restoreTrashedBatch(state.selectedTrashId);
+});
+els.btnTrashDetailDelete?.addEventListener('click', () => {
+  if (state.selectedTrashId) deleteTrashedBatchPermanently(state.selectedTrashId);
+});
+
+const openSettingsForTrash = () => document.getElementById('btn-settings')?.click();
+els.btnTrashChangeFolder?.addEventListener('click', openSettingsForTrash);
+els.btnTrashEmptyChange?.addEventListener('click', openSettingsForTrash);
+
+els.trashBatchesGrid?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-trash-action]');
+  if (!btn) return;
+  const trashId = btn.dataset.trashId;
+  const action = btn.dataset.trashAction;
+  if (!trashId) return;
+  if (action === 'view') {
+    state.selectedTrashId = trashId;
+    refreshData();
+  } else if (action === 'restore') {
+    restoreTrashedBatch(trashId);
+  } else if (action === 'delete') {
+    deleteTrashedBatchPermanently(trashId);
+  }
 });
 
 els.batchList.addEventListener('click', (e) => {
@@ -1563,36 +1960,52 @@ els.batchMenu.addEventListener('click', async (e) => {
 
   if (action === 'delete') {
     const isCloud = b.kind === 'cloud';
+    const retention = state.trashRetentionDays || 7;
     let msg;
     if (isCloud) {
       msg = b.cardCount > 0
-        ? `Are you sure you want to permanently delete "${b.name}" and its ${b.cardCount} card(s) for everyone in this Shared Space? This action cannot be undone.`
-        : `Are you sure you want to delete empty shared batch "${b.name}"?`;
+        ? `Delete "${b.name}" and its ${b.cardCount} card(s) from this Shared Space? Cloud storage will be freed immediately, and a local copy will be kept in your Batch Trash folder for ${retention} days before permanent removal.`
+        : `Delete empty shared batch "${b.name}"? A local copy will be kept in Batch Trash for ${retention} days.`;
     } else {
       msg = b.cardCount > 0
-        ? `Are you sure you want to permanently delete "${b.name}" and all ${b.cardCount} card(s) inside it from your device? This frees local disk space and cannot be undone.`
-        : `Are you sure you want to delete empty batch "${b.name}"?`;
+        ? `Move "${b.name}" and its ${b.cardCount} card(s) to Batch Trash? It will be permanently deleted after ${retention} days.`
+        : `Move empty batch "${b.name}" to Batch Trash? It will be permanently deleted after ${retention} days.`;
     }
     const ok = await confirmAction({
-      title: 'Delete Batch',
+      title: 'Move Batch to Trash',
       message: msg,
-      confirmLabel: 'Delete',
+      confirmLabel: 'Move to Trash',
     });
     if (!ok) return;
+    if (isCloud && b.cardCount > 0) {
+      showSyncProgress({
+        title: `Archiving "${b.name}" to Batch Trash`,
+        destination: 'Local Batch Trash (7-day recovery)',
+        current: 0,
+        total: b.cardCount,
+        stage: 'Downloading cards…',
+      });
+    }
     try {
       const res = await api.deleteBatch(id);
       if (state.selectedBatchId === id) {
         state.selectedBatchId = 'all';
       }
       const deletedCount = Number(res?.removedCards) || 0;
+      const suffix = isCloud
+        ? ` (cloud space freed · kept locally for ${retention} days)`
+        : ` (kept in Batch Trash for ${retention} days)`;
       showToast(
         deletedCount > 0
-          ? `Deleted "${b.name}" and ${deletedCount} card${deletedCount === 1 ? '' : 's'}`
-          : `Deleted batch "${b.name}"`
+          ? `Moved "${b.name}" (${deletedCount} card${deletedCount === 1 ? '' : 's'}) to Batch Trash${suffix}`
+          : `Moved "${b.name}" to Batch Trash${suffix}`,
+        4500
       );
       await refreshData();
     } catch (err) {
-      showToast(err.message || 'Could not delete batch');
+      showToast(err.message || 'Could not delete batch', 5000);
+    } finally {
+      hideSyncProgress();
     }
   }
 });
@@ -2505,13 +2918,67 @@ els.cardsGrid.addEventListener('click', async (e) => {
 
 document.getElementById('btn-settings').addEventListener('click', async () => {
   const location = document.getElementById('download-location');
+  const trashLocation = document.getElementById('trash-location');
+  const resetTrashBtn = document.getElementById('reset-trash-directory');
   els.settingsDialog.showModal();
   document.getElementById('settings-error').textContent = '';
   refreshPngCacheStatsUi();
   try {
-    location.textContent = (await api.getAppInfo()).downloadDirectory || 'Choose a folder before your first download.';
+    const info = await api.getAppInfo();
+    location.textContent = info.downloadDirectory || 'Choose a folder before your first download.';
+    if (trashLocation) {
+      trashLocation.textContent = info.trashDirectory || info.defaultTrashDirectory || '';
+    }
+    if (resetTrashBtn) {
+      resetTrashBtn.hidden = !info.trashDirectoryIsCustom;
+    }
   } catch (err) {
     document.getElementById('settings-error').textContent = err.message;
+  }
+});
+
+document.getElementById('choose-trash-directory')?.addEventListener('click', async (e) => {
+  const button = e.currentTarget;
+  const error = document.getElementById('settings-error');
+  const trashLocation = document.getElementById('trash-location');
+  const resetTrashBtn = document.getElementById('reset-trash-directory');
+  button.disabled = true;
+  error.textContent = '';
+  try {
+    const res = await api.chooseTrashDirectory();
+    if (res?.trashDirectory) {
+      if (trashLocation) trashLocation.textContent = res.trashDirectory;
+      if (resetTrashBtn) resetTrashBtn.hidden = !res.isCustom;
+      showToast('Updated Batch Trash folder');
+      await refreshData();
+    }
+  } catch (err) {
+    error.textContent = `Could not use this folder for Batch Trash. ${err.message}`;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById('open-trash-directory')?.addEventListener('click', () => {
+  api.openTrashFolder?.();
+});
+
+document.getElementById('reset-trash-directory')?.addEventListener('click', async (e) => {
+  const button = e.currentTarget;
+  const trashLocation = document.getElementById('trash-location');
+  button.disabled = true;
+  try {
+    const res = await api.resetTrashDirectory();
+    if (res?.trashDirectory && trashLocation) {
+      trashLocation.textContent = res.trashDirectory;
+    }
+    button.hidden = true;
+    showToast('Reset Batch Trash folder to default');
+    await refreshData();
+  } catch (err) {
+    document.getElementById('settings-error').textContent = err.message || 'Could not reset Batch Trash folder.';
+  } finally {
+    button.disabled = false;
   }
 });
 
@@ -2656,7 +3123,7 @@ async function openNewCardModal() {
   els.formNewCard.reset();
   els.newCardArtPath.value = '';
   els.newCardBatch.replaceChildren(...batchOptions(), new Option('Create new batch…', 'new'));
-  if (state.selectedBatchId !== 'all') els.newCardBatch.value = state.selectedBatchId;
+  if (state.selectedBatchId !== 'all' && state.selectedBatchId !== '__trash__') els.newCardBatch.value = state.selectedBatchId;
   els.formNewCard.elements.printType.replaceChildren(new Option('Unassigned', ''),
     ...state.appInfo.printTypes.map((type) => new Option(`${type.badge} · ${type.label}`, type.id)));
   updateNewBatchField();
@@ -3269,7 +3736,7 @@ document.getElementById('btn-save-r2-url')?.addEventListener('click', async () =
 });
 
 async function handleImport() {
-  const targetBatch = state.selectedBatchId === 'all' ? null : state.selectedBatchId;
+  const targetBatch = (state.selectedBatchId === 'all' || state.selectedBatchId === '__trash__') ? null : state.selectedBatchId;
   const res = await api.importCardConjurer(targetBatch);
   if (res?.imported?.length) {
     showToast(`Imported ${res.imported.length} card(s)`);
@@ -3281,7 +3748,7 @@ document.getElementById('btn-import').addEventListener('click', handleImport);
 document.getElementById('btn-empty-import').addEventListener('click', handleImport);
 
 document.getElementById('btn-export-batch').addEventListener('click', async () => {
-  const targetBatch = state.selectedBatchId === 'all' ? state.batches[0]?.id : state.selectedBatchId;
+  const targetBatch = (state.selectedBatchId === 'all' || state.selectedBatchId === '__trash__') ? state.batches[0]?.id : state.selectedBatchId;
   if (!targetBatch) return showToast('No batch available to export');
   const res = await api.exportBatchBundle(targetBatch);
   if (res?.outPath) {
@@ -3315,7 +3782,7 @@ async function triggerEditorSave() {
   state.editorSaving = true;
   updateEditorSaveButton();
   try {
-    const targetBatch = state.selectedBatchId === 'all' ? state.batches[0]?.id : state.selectedBatchId;
+    const targetBatch = (state.selectedBatchId === 'all' || state.selectedBatchId === '__trash__') ? state.batches[0]?.id : state.selectedBatchId;
     const saved = await api.saveFromEditor(state.activeCardId ? {} : { batchId: targetBatch });
     if (saved) showToast(`Saved "${saved.displayTitle}" to library`);
   } catch (err) {

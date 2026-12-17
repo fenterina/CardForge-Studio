@@ -127,6 +127,7 @@ function sanitizeCardHttpInput(item) {
 function startLocalApi({
   store,
   cloudSync = null,
+  batchTrash = null,
   onLibraryChanged,
   onOpenCard,
   port = DEFAULT_PORT,
@@ -212,6 +213,50 @@ function startLocalApi({
           res.writeHead(status, { ...mediaCors, 'X-Content-Type-Options': 'nosniff' });
           return res.end(status === 401 ? 'Unauthorized' : status === 403 ? 'Forbidden' : status === 400 ? 'Invalid media key' : 'Not found');
         }
+      }
+
+      // Archived Batch Trash thumbnails (read-only, strictly contained inside BatchTrashStore)
+      if (req.method === 'GET' && pathname.startsWith('/trash-thumbs/') && batchTrash) {
+        const rest = pathname.slice('/trash-thumbs/'.length);
+        const parts = rest.split('/');
+        if (parts.length !== 2) {
+          res.writeHead(400, { 'X-Content-Type-Options': 'nosniff' });
+          return res.end('Invalid path');
+        }
+        const [trashId, fileName] = parts;
+        const abs = batchTrash.getThumbPath(trashId, fileName);
+        if (!abs) {
+          res.writeHead(404, { 'X-Content-Type-Options': 'nosniff' });
+          return res.end('Not found');
+        }
+        const ext = path.extname(abs).toLowerCase();
+        const mime = MIME_MAP[ext];
+        if (!mime) {
+          res.writeHead(404, { 'X-Content-Type-Options': 'nosniff' });
+          return res.end('Not found');
+        }
+        const stream = fs.createReadStream(abs);
+        stream.once('open', () => {
+          if (res.headersSent) return;
+          res.writeHead(200, {
+            'Content-Type': mime,
+            'Cache-Control': 'private, no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          stream.pipe(res);
+        });
+        stream.on('error', () => {
+          if (!res.headersSent) {
+            res.writeHead(404, { 'X-Content-Type-Options': 'nosniff' });
+            res.end('Not found');
+          } else {
+            res.destroy();
+          }
+        });
+        res.on('close', () => {
+          if (!stream.destroyed) stream.destroy();
+        });
+        return;
       }
 
       // Static local art & thumbnails with CORS restricted to CardConjurer canvas

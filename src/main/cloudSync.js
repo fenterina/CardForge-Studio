@@ -2233,11 +2233,13 @@ class CloudSyncService {
           let thumbKey = null;
           const cardData = item.cardData ? JSON.parse(JSON.stringify(item.cardData)) : {};
 
-          // Upload artwork if present on disk or embedded as data URL
-          if (item.artFile && fs.existsSync(this.store.artFilePath(item.artFile))) {
-            const abs = this.store.artFilePath(item.artFile);
-            const ext = path.extname(item.artFile).toLowerCase() || '.png';
-            artKey = await this.uploadArt(targetSpaceId, item.displayTitle || item.title, fs.readFileSync(abs), MIME_BY_EXT[ext] || 'image/png', ext);
+          // Upload artwork if present on disk (explicit artPath or store artFile) or embedded as data URL
+          const resolvedArtPath =
+            (item.artPath && fs.existsSync(item.artPath) ? item.artPath : null) ||
+            (item.artFile && fs.existsSync(this.store.artFilePath(item.artFile)) ? this.store.artFilePath(item.artFile) : null);
+          if (resolvedArtPath) {
+            const ext = path.extname(resolvedArtPath).toLowerCase() || '.png';
+            artKey = await this.uploadArt(targetSpaceId, item.displayTitle || item.title, fs.readFileSync(resolvedArtPath), MIME_BY_EXT[ext] || 'image/png', ext);
             cardData.artSource = `cloud-art://${artKey}`;
           } else if (typeof cardData.artSource === 'string' && cardData.artSource.startsWith('data:image/')) {
             const decoded = dataUrlToBuffer(cardData.artSource);
@@ -2250,9 +2252,14 @@ class CloudSyncService {
           await this.offloadEmbeddedCardMedia(targetSpaceId, item.displayTitle || item.title, cardData);
 
           // Upload compressed thumbnail
-          if (item.hasThumb && fs.existsSync(this.store.thumbFilePath(item.id))) {
-            const rawThumb = fs.readFileSync(this.store.thumbFilePath(item.id));
-            const compressed = compressThumbBuffer(rawThumb, 'image/png', this.nativeImage);
+          const resolvedThumbPath =
+            (item.thumbPath && fs.existsSync(item.thumbPath) ? item.thumbPath : null) ||
+            (item.hasThumb && fs.existsSync(this.store.thumbFilePath(item.id)) ? this.store.thumbFilePath(item.id) : null);
+          if (resolvedThumbPath) {
+            const rawThumb = fs.readFileSync(resolvedThumbPath);
+            const thumbExt = path.extname(resolvedThumbPath).toLowerCase();
+            const thumbMime = MIME_BY_EXT[thumbExt] || 'image/png';
+            const compressed = compressThumbBuffer(rawThumb, thumbMime, this.nativeImage);
             thumbKey = `spaces/${targetSpaceId}/thumbs/${cloudCardId}${compressed.ext}`;
             await this.uploadMedia(thumbKey, compressed.buffer, compressed.contentType);
           }
@@ -2475,9 +2482,11 @@ class CloudSyncService {
         try { artPath = await this.ensureMediaCached(card.artKey); } catch {}
       }
       let thumbDataUrl = null;
+      let thumbPath = null;
       if (card.thumbKey) {
         try {
           const thumbAbs = await this.ensureMediaCached(card.thumbKey);
+          thumbPath = thumbAbs;
           const ext = path.extname(thumbAbs).toLowerCase();
           if (ext === '.png') {
             thumbDataUrl = `data:image/png;base64,${fs.readFileSync(thumbAbs).toString('base64')}`;
@@ -2488,6 +2497,7 @@ class CloudSyncService {
         } catch {}
       }
       items.push({
+        id: card.id,
         printType: card.printType,
         title: card.title,
         libraryTitle: card.libraryTitle,
@@ -2502,6 +2512,7 @@ class CloudSyncService {
         createdAt: card.createdAt,
         updatedAt: card.updatedAt,
         artPath,
+        thumbPath,
         thumbDataUrl,
         cardData: card.cardData,
       });
