@@ -599,6 +599,7 @@ async function refreshData() {
       if (els.trashView) els.trashView.hidden = true;
       if (els.trashToolbarActions) els.trashToolbarActions.hidden = true;
       if (els.sortControls) els.sortControls.hidden = false;
+      els.cardsGrid.hidden = false;
       renderCards();
       syncPngCacheStatus(filteredCards);
     }
@@ -1450,6 +1451,14 @@ async function emptyAllBatchTrash() {
 }
 
 function renderCards() {
+  if (!state.selectedSpaceId && state.selectedBatchId === '__trash__') {
+    renderTrashView();
+    return;
+  }
+  if (els.trashView) els.trashView.hidden = true;
+  if (els.trashToolbarActions) els.trashToolbarActions.hidden = true;
+  if (els.sortControls) els.sortControls.hidden = false;
+  els.cardsGrid.hidden = false;
   const cloudOfflineInfo = getSelectedCloudOfflineInfo();
   if (cloudOfflineInfo) {
     els.cardsGrid.innerHTML = '';
